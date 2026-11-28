@@ -18,6 +18,7 @@
     "bin",
     "client",
     "dist",
+    "migrations",
     "src/config.ts",
     "LICENSE-APACHE",
     "LICENSE-MIT"
