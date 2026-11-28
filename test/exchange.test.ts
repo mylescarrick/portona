@@ -1,0 +1,292 @@
+import { describe, expect } from "bun:test"
+import { Clock, Duration, Effect, Layer } from "effect"
+import * as TestClock from "effect/testing/TestClock"
+import { importMasterKey, MasterKeys } from "../src/crypto"
+import { exchange } from "../src/exchange"
+import type { RefusalReason } from "../src/refusal"
+import { Db, setSecret } from "../src/store"
+import { effect } from "./effect"
+import { AUDIENCE, sign, signHs256, TestJwks, unsigned, validClaims } from "./issuer"
+import { startMiniflare } from "./miniflare"
+
+const { db } = await startMiniflare()
+const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const layer = Layer.mergeAll(
+  Layer.succeed(Db, db),
+  TestJwks,
+  Layer.effect(
+    MasterKeys,
+    Effect.map(importMasterKey(masterKey), (current) => ({ current })),
+  ),
+)
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* setSecret({
+      bundle: "outlearn-sync",
+      name: "EMDASH_TOKEN",
+      value: "emdash-1",
+      actor: "seed",
+    })
+    yield* setSecret({ bundle: "outlearn-sync", name: "OTHER", value: "other-1", actor: "seed" })
+  }).pipe(Effect.provide(layer)),
+)
+
+const lastAudit = () =>
+  Effect.promise(() =>
+    db
+      .prepare("select actor, outcome, names, jti from audit order by id desc limit 1")
+      .first<{ actor: string; outcome: string; names: string; jti: string | null }>(),
+  )
+
+// Exchanges a token and expects a refusal for `reason`, recorded in the audit
+// log with no secret names.
+const expectRefused = (token: string, reason: RefusalReason, outcome: string = reason) =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(
+      exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE }),
+    )
+    expect(error).toMatchObject({ _tag: "Refused", reason })
+    expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
+  })
+
+const mint = (overrides: Record<string, unknown> = {}) =>
+  Effect.gen(function* () {
+    const claims = { ...validClaims(yield* Clock.currentTimeMillis), ...overrides }
+    for (const [name, value] of Object.entries(overrides))
+      if (value === undefined) delete claims[name]
+    return yield* Effect.promise(() => sign(claims))
+  })
+
+describe("exchange", () => {
+  effect(
+    "returns the bundle's secrets for a token its policy accepts",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* exchange({
+          token: yield* mint(),
+          bundle: "outlearn-sync",
+          audience: AUDIENCE,
+        })
+        expect(result).toEqual({
+          secrets: { EMDASH_TOKEN: "emdash-1", OTHER: "other-1" },
+          expiresAt: "2026-11-28T00:01:00.000Z",
+        })
+        expect(yield* lastAudit()).toMatchObject({
+          actor:
+            "user:user_01JX3S933FGJBRB2AJBAHFQ0DM:project:15142db5-3cd4-4b9b-9d5b-feb53660f3ec",
+          outcome: "ok",
+          names: '["EMDASH_TOKEN","OTHER"]',
+        })
+      }),
+    layer,
+  )
+
+  effect(
+    "accepts a token that expired within the 60 second clock skew",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        yield* TestClock.adjust(Duration.seconds(60 + 50))
+        yield* exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE })
+      }),
+    layer,
+  )
+
+  effect(
+    "accepts a lifetime of exactly one hour",
+    () =>
+      Effect.gen(function* () {
+        const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+        yield* exchange({
+          token: yield* mint({ exp: now + 3600 }),
+          bundle: "outlearn-sync",
+          audience: AUDIENCE,
+        })
+      }),
+    layer,
+  )
+})
+
+describe("exchange refuses", () => {
+  effect(
+    "a token signed by another key under the issuer's kid",
+    () =>
+      Effect.gen(function* () {
+        const claims = validClaims(yield* Clock.currentTimeMillis)
+        yield* expectRefused(
+          yield* Effect.promise(() => sign(claims, { key: "other" })),
+          "bad_signature",
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "a token signed by a key the issuer doesn't publish",
+    () =>
+      Effect.gen(function* () {
+        const claims = validClaims(yield* Clock.currentTimeMillis)
+        const token = yield* Effect.promise(() => sign(claims, { key: "other", kid: "other" }))
+        yield* expectRefused(token, "unknown_key")
+      }),
+    layer,
+  )
+
+  effect(
+    "alg none",
+    () =>
+      Effect.gen(function* () {
+        yield* expectRefused(
+          unsigned(validClaims(yield* Clock.currentTimeMillis)),
+          "alg_not_allowed",
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "HS256",
+    () =>
+      Effect.gen(function* () {
+        const claims = validClaims(yield* Clock.currentTimeMillis)
+        yield* expectRefused(yield* Effect.promise(() => signHs256(claims)), "alg_not_allowed")
+      }),
+    layer,
+  )
+
+  effect(
+    "the wrong issuer",
+    () =>
+      Effect.flatMap(mint({ iss: "https://evil.example" }), (t) => expectRefused(t, "wrong_iss")),
+    layer,
+  )
+
+  effect(
+    "the wrong audience",
+    () => Effect.flatMap(mint({ aud: "urn:portona:other" }), (t) => expectRefused(t, "wrong_aud")),
+    layer,
+  )
+
+  effect(
+    "the wrong project_id",
+    () =>
+      Effect.flatMap(mint({ project_id: "00000000-0000-0000-0000-000000000000" }), (t) =>
+        expectRefused(t, "policy_mismatch", "policy_mismatch:project_id"),
+      ),
+    layer,
+  )
+
+  effect(
+    "the wrong user_id",
+    () =>
+      Effect.flatMap(mint({ user_id: "user_someone_else" }), (t) =>
+        expectRefused(t, "policy_mismatch", "policy_mismatch:user_id"),
+      ),
+    layer,
+  )
+
+  effect(
+    "no token_use",
+    () =>
+      Effect.flatMap(mint({ token_use: undefined }), (t) =>
+        expectRefused(t, "policy_mismatch", "policy_mismatch:token_use"),
+      ),
+    layer,
+  )
+
+  effect(
+    "an expired token, beyond the clock skew",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        yield* TestClock.adjust(Duration.seconds(60 + 61))
+        yield* expectRefused(token, "expired")
+      }),
+    layer,
+  )
+
+  effect(
+    "a lifetime longer than one hour",
+    () =>
+      Effect.gen(function* () {
+        const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+        yield* expectRefused(yield* mint({ exp: now + 3601 }), "lifetime_too_long")
+      }),
+    layer,
+  )
+
+  effect(
+    "a token issued in the future, beyond the clock skew",
+    () =>
+      Effect.gen(function* () {
+        const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+        yield* expectRefused(
+          yield* mint({ iat: now + 120, exp: now + 180 }),
+          "not_yet_valid",
+          "not_yet_valid:iat",
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "a jti that was already used",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        yield* exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE })
+        yield* expectRefused(token, "replayed_jti")
+      }),
+    layer,
+  )
+
+  effect(
+    "a bundle no policy covers, as it refuses any other",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        const error = yield* Effect.flip(exchange({ token, bundle: "nope", audience: AUDIENCE }))
+        expect(error).toMatchObject({ _tag: "Refused", reason: "unknown_bundle" })
+        expect(yield* lastAudit()).toMatchObject({ outcome: "unknown_bundle", names: "[]" })
+      }),
+    layer,
+  )
+})
+
+effect(
+  "a ciphertext copied into another row fails to decrypt",
+  () =>
+    Effect.gen(function* () {
+      const copy = (from: string, to: string) =>
+        Effect.promise(() =>
+          db
+            .prepare(
+              `update secrets set (iv, ciphertext) =
+                 (select iv, ciphertext from secrets where bundle = 'outlearn-sync' and name = ?)
+               where bundle = 'outlearn-sync' and name = ?`,
+            )
+            .bind(from, to)
+            .run(),
+        )
+      const saved = yield* Effect.promise(() =>
+        db.prepare("select iv, ciphertext from secrets where name = 'OTHER'").first(),
+      )
+      yield* copy("EMDASH_TOKEN", "OTHER")
+      const error = yield* Effect.flip(
+        exchange({ token: yield* mint(), bundle: "outlearn-sync", audience: AUDIENCE }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.promise(() =>
+            db
+              .prepare("update secrets set iv = ?, ciphertext = ? where name = 'OTHER'")
+              .bind(saved!.iv, saved!.ciphertext)
+              .run(),
+          ),
+        ),
+      )
+      expect(error).toMatchObject({ _tag: "DecryptFailed", name: "OTHER" })
+      expect(yield* lastAudit()).toMatchObject({ outcome: "error:DecryptFailed", names: "[]" })
+    }),
+  layer,
+)

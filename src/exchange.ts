@@ -1,0 +1,65 @@
+import { Effect } from "effect"
+import { decrypt, type DecryptFailed } from "./crypto"
+import { mismatchedClaim, policies } from "./policies"
+import { outcomeOf, Refused } from "./refusal"
+import { claimJti, loadBundle, writeAudit } from "./store"
+import { verifyToken, type AmpClaims } from "./token"
+
+type ExchangeInput = {
+  readonly token: string
+  readonly bundle: string
+  readonly audience: string
+}
+
+export type ExchangeResult = {
+  readonly secrets: Readonly<Record<string, string>>
+  readonly expiresAt: string
+}
+
+const audit = (
+  input: ExchangeInput,
+  claims: AmpClaims | undefined,
+  outcome: string,
+  names: ReadonlyArray<string> = [],
+) =>
+  writeAudit({
+    actor: claims?.sub ?? "unverified",
+    thread_id: claims?.thread_id,
+    jti: claims?.jti,
+    action: "exchange",
+    bundle: input.bundle,
+    names,
+    outcome,
+  })
+
+const auditFailure =
+  (input: ExchangeInput, claims?: AmpClaims) => (error: Refused | DecryptFailed) =>
+    audit(input, claims, error._tag === "Refused" ? outcomeOf(error) : `error:${error._tag}`)
+
+// Trades a workload token for a bundle's secrets. Every attempt writes one
+// audit row; a refusal records why, and the caller only learns that it was
+// refused. An unknown bundle is refused like any other, so responses do not
+// reveal which bundles exist.
+export const exchange = Effect.fn("exchange")(function* (input: ExchangeInput) {
+  const claims = yield* verifyToken(input.token, input.audience).pipe(
+    Effect.tapError(auditFailure(input)),
+  )
+  return yield* grant(input, claims).pipe(Effect.tapError(auditFailure(input, claims)))
+})
+
+const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: AmpClaims) {
+  // Every verified token is single-use, whether or not its policy matches.
+  yield* claimJti(claims.jti, claims.exp)
+
+  const policy = policies[input.bundle]
+  if (!policy) return yield* new Refused({ reason: "unknown_bundle" })
+  const mismatch = mismatchedClaim(policy, claims)
+  if (mismatch) return yield* new Refused({ reason: "policy_mismatch", detail: mismatch })
+
+  const secrets: Record<string, string> = {}
+  for (const row of yield* loadBundle(input.bundle)) {
+    secrets[row.name] = yield* decrypt(row, row)
+  }
+  yield* audit(input, claims, "ok", Object.keys(secrets))
+  return { secrets, expiresAt: new Date(claims.exp * 1000).toISOString() } satisfies ExchangeResult
+})
