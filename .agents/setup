@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Install the Bun pinned in package.json's packageManager field. Canary builds
+# report their own version differently, so compare against a marker file.
+want=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)
+marker="$HOME/.cache/portona/bun-version"
+if [[ "$(cat "$marker" 2>/dev/null)" != "$want" ]]; then
+  echo "Installing bun $want"
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64 | arm64) arch=aarch64 ;;
+    *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
+  esac
+  tmp=$(mktemp -d)
+  (cd "$tmp" && npm pack --silent "@oven/bun-linux-$arch@$want" >/dev/null && tar xzf ./*.tgz)
+  target=$(command -v bun || echo /usr/local/bin/bun)
+  if [[ -w "$target" || -w "$(dirname "$target")" ]]; then
+    install -m 0755 "$tmp/package/bin/bun" "$target"
+  else
+    sudo install -m 0755 "$tmp/package/bin/bun" "$target"
+  fi
+  rm -rf "$tmp"
+  mkdir -p "$(dirname "$marker")" && echo "$want" > "$marker"
+fi
+bun --revision
+
+time bun install --frozen-lockfile
+time bun run types
