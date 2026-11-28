@@ -40,6 +40,8 @@ access policies and Cloudflare settings. A deployment repository needs:
   `BROKER_MASTER_KEY: bindings.secret()`, `EXCHANGE_RATE_LIMIT: bindings.rateLimit(...)`, and
   `PORTONA_POLICIES: bindings.json(policies)`
 - `policies.ts`, typed with `import type { Policies } from "portona/config"`
+- Optionally `PORTONA_ADMIN: bindings.json({ teamDomain, audience, emails } satisfies AdminConfig)`
+  to turn on the admin pages (see below)
 
 Then:
 
@@ -49,6 +51,55 @@ bunx cf deploy --prebuilt
 ```
 
 Releases are built by CI when a `v*` tag is pushed.
+
+## Admin pages
+
+`/admin` lists bundles (names, versions and who last changed them, never values), sets and deletes
+secrets, shows the audit log and re-encrypts secrets after a master key rotation. Turn it on with:
+
+1. A Cloudflare Access application on the Worker's `/admin` path, plus a bypass policy for
+   `/v1/exchange`, which authenticates with workload tokens instead.
+2. The `PORTONA_ADMIN` binding: the Access team domain (`https://<team>.cloudflareaccess.com`), the
+   application's audience (AUD) tag, and the lowercase emails allowed in.
+
+The Worker does not rely on Access alone. Every request under `/admin`, the page included, must
+carry an Access token that verifies against the team's keys, for that application, with an allowed
+email. Requests that change anything must also send `X-Broker-Request: 1` and a same-origin
+`Origin`. There are no TanStack server functions: `/_serverFn` is refused, so nothing privileged is
+served outside `/admin`.
+
+## Backups and restore
+
+A daily cron writes every secrets row, still encrypted, to the `BACKUPS` bucket as
+`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. D1 Time Travel also keeps 30
+days of history.
+
+**Keep every master key for as long as a backup may need it.** Each row records the id of the key
+that encrypted it (the first 16 hex digits of the key's SHA-256). After rotating, store the old key
+with its id, alongside the new one, for at least 90 days.
+
+To restore a backup into D1:
+
+```sh
+bunx portona-restore backups/2026-11-28.json > restore.json
+bunx cf d1 query <database-id> --batch @restore.json
+```
+
+The batch runs as one transaction. Each backed-up secret replaces the row of the same bundle and
+name, and an audit row records the restore. The Worker decrypts the rows only if it has their keys,
+as `BROKER_MASTER_KEY` or `BROKER_MASTER_KEY_PREVIOUS`.
+
+**After restoring, keep exchanges closed for 61 minutes** (the longest token lifetime plus clock
+skew), for example by removing the Access bypass on `/v1/exchange`. A restore, or a Time Travel
+rollback, can lose the record of which tokens were already used, and a token used before the restore
+could otherwise be replayed until it expires.
+
+## Rotating the master key
+
+1. Set the new key as `BROKER_MASTER_KEY` and the old one as `BROKER_MASTER_KEY_PREVIOUS`, and
+   deploy. New writes use the new key; old rows still decrypt.
+2. On the admin page, re-encrypt. Rows move to the new key and keep their versions.
+3. Remove `BROKER_MASTER_KEY_PREVIOUS`, and archive the old key by id (see above).
 
 ## Using a bundle
 

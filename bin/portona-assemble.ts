@@ -16,7 +16,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { pathToFileURL } from "node:url"
 import packageJson from "../package.json" with { type: "json" }
-import { decodePolicies } from "../src/config"
+import { decodeAdminConfig, decodePolicies } from "../src/config"
 
 const { values } = parseArgs({ options: { mode: { type: "string", default: "production" } } })
 const buildContext = { mode: values.mode, isPreview: false }
@@ -41,6 +41,16 @@ if (policies?.type !== "json") fail("env.PORTONA_POLICIES must be a bindings.jso
 await Effect.runPromise(decodePolicies(policies.value)).catch((error) =>
   fail(`invalid PORTONA_POLICIES\n${String(error)}`),
 )
+const admin = worker!.env?.PORTONA_ADMIN
+if (admin === undefined) {
+  console.warn("portona-assemble: no PORTONA_ADMIN binding, so the admin pages are off")
+} else if (admin.type !== "json") {
+  fail("env.PORTONA_ADMIN must be a bindings.json(...) value")
+} else {
+  await Effect.runPromise(decodeAdminConfig(admin.value)).catch((error) =>
+    fail(`invalid PORTONA_ADMIN\n${String(error)}`),
+  )
+}
 
 const built = (await Bun.file(
   join(prebuilt, "worker.config.json"),

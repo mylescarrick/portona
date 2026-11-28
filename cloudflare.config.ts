@@ -1,5 +1,5 @@
 import { bindings, defineConfig, triggers } from "cf/config"
-import type { Policies } from "./src/config"
+import type { AdminConfig, Policies } from "./src/config"
 
 // Local development, and the build that `bun run build:release` packages.
 // Real deployments live in their own repositories: they supply a config like
@@ -33,6 +33,13 @@ export default defineConfig({
           },
         },
       } satisfies Policies),
+      // Optional: without it the admin pages are off. Locally there is no
+      // Access in front, so every /admin request is refused.
+      PORTONA_ADMIN: bindings.json({
+        teamDomain: "https://example.cloudflareaccess.com",
+        audience: "example-access-aud-tag",
+        emails: ["admin@example.com"],
+      } satisfies AdminConfig),
     },
   },
 })

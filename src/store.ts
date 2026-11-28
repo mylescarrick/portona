@@ -1,12 +1,12 @@
 import { Clock, Context, Effect, Schema } from "effect"
-import { encrypt, type Encrypted, type SecretRef } from "./crypto"
+import { decrypt, encrypt, MasterKeys, type Encrypted, type SecretRef } from "./crypto"
 import { Refused } from "./refusal"
 
 export class Db extends Context.Service<Db, D1Database>()("portona/Db") {}
 
 export type AuditEntry = {
   readonly actor: string
-  readonly action: "exchange" | "set" | "delete"
+  readonly action: "exchange" | "set" | "delete" | "reencrypt"
   readonly bundle: string
   readonly names: ReadonlyArray<string>
   readonly outcome: string
@@ -87,6 +87,14 @@ export const deleteOldAudit = Effect.fnUntraced(function* () {
   )
 })
 
+type BlobColumn = ArrayBuffer | number[]
+type StoredRow = Omit<SecretRow, "iv" | "ciphertext"> & { iv: BlobColumn; ciphertext: BlobColumn }
+const toSecretRow = <R extends StoredRow>(row: R) => ({
+  ...row,
+  iv: new Uint8Array(row.iv),
+  ciphertext: new Uint8Array(row.ciphertext),
+})
+
 export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
   const db = yield* Db
   const { results } = yield* Effect.promise(() =>
@@ -95,20 +103,71 @@ export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
         "select bundle, name, version, key_id, iv, ciphertext from secrets where bundle = ? order by name",
       )
       .bind(bundle)
-      .all<{
-        bundle: string
-        name: string
-        version: number
-        key_id: string
-        iv: ArrayBuffer | number[]
-        ciphertext: ArrayBuffer | number[]
-      }>(),
+      .all<StoredRow>(),
   )
-  return results.map((row): SecretRow => ({
-    ...row,
-    iv: new Uint8Array(row.iv),
-    ciphertext: new Uint8Array(row.ciphertext),
-  }))
+  return results.map((row): SecretRow => toSecretRow(row))
+})
+
+// Every stored row, still encrypted, for backups.
+export const loadAllSecrets = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by
+         from secrets order by bundle, name`,
+      )
+      .all<StoredRow & { updated_at: string; updated_by: string }>(),
+  )
+  return results.map(toSecretRow)
+})
+
+export type SecretInfo = {
+  readonly bundle: string
+  readonly name: string
+  readonly version: number
+  readonly key_id: string
+  readonly updated_at: string
+  readonly updated_by: string
+}
+
+// What the admin pages show about stored secrets: never their values.
+export const listSecrets = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select bundle, name, version, key_id, updated_at, updated_by from secrets order by bundle, name",
+      )
+      .all<SecretInfo>(),
+  )
+  return results
+})
+
+export type AuditRow = {
+  readonly id: number
+  readonly at: string
+  readonly actor: string
+  readonly thread_id: string | null
+  readonly action: string
+  readonly bundle: string
+  readonly names: ReadonlyArray<string>
+  readonly outcome: string
+}
+
+// Newest first, a page at a time: rows with an id below `before`.
+export const listAudit = Effect.fnUntraced(function* (before: number | undefined, limit: number) {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select id, at, actor, thread_id, action, bundle, names, outcome from audit
+         where id < ? order by id desc limit ?`,
+      )
+      .bind(before ?? Number.MAX_SAFE_INTEGER, limit)
+      .all<Omit<AuditRow, "names"> & { names: string }>(),
+  )
+  return results.map((row): AuditRow => ({ ...row, names: JSON.parse(row.names) as Array<string> }))
 })
 
 export class WriteConflict extends Schema.TaggedError<WriteConflict>()("WriteConflict", {
@@ -182,6 +241,7 @@ export const setSecret = Effect.fnUntraced(function* (input: {
   return yield* new WriteConflict({ bundle: input.bundle, name: input.name })
 })
 
+// Returns whether there was a secret to delete; only a deletion is audited.
 export const deleteSecret = Effect.fnUntraced(function* (input: {
   readonly bundle: string
   readonly name: string
@@ -189,18 +249,72 @@ export const deleteSecret = Effect.fnUntraced(function* (input: {
 }) {
   const db = yield* Db
   const at = yield* now
-  yield* Effect.promise(() =>
+  const [result] = yield* Effect.promise(() =>
     db.batch([
       db
         .prepare("delete from secrets where bundle = ? and name = ?")
         .bind(input.bundle, input.name),
-      auditStatement(db, at, {
-        actor: input.actor,
-        action: "delete",
-        bundle: input.bundle,
-        names: [input.name],
-        outcome: "ok",
-      }),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "delete",
+          bundle: input.bundle,
+          names: [input.name],
+          outcome: "ok",
+        },
+        { onlyIfChanged: true },
+      ),
     ]),
   )
+  return { deleted: result.meta.changes === 1 }
+})
+
+// Re-encrypts every row that is not under the current master key, keeping
+// its version, so the previous key can be retired. Each row is replaced only
+// if it still holds what was read; a row changed in the meantime was written
+// under the current key already, and is left alone.
+export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
+  const db = yield* Db
+  const { current } = yield* MasterKeys
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select bundle, name, version, key_id, iv, ciphertext from secrets where key_id != ?",
+      )
+      .bind(current.id)
+      .all<StoredRow>(),
+  )
+  let reencrypted = 0
+  for (const row of results.map(toSecretRow)) {
+    const encrypted = yield* encrypt(row, yield* decrypt(row, row))
+    const at = yield* now
+    const [write] = yield* Effect.promise(() =>
+      db.batch([
+        db
+          .prepare(
+            `update secrets set key_id = ?, iv = ?, ciphertext = ?
+             where bundle = ? and name = ? and version = ? and key_id = ?`,
+          )
+          .bind(
+            encrypted.key_id,
+            encrypted.iv,
+            encrypted.ciphertext,
+            row.bundle,
+            row.name,
+            row.version,
+            row.key_id,
+          ),
+        auditStatement(
+          db,
+          at,
+          { actor, action: "reencrypt", bundle: row.bundle, names: [row.name], outcome: "ok" },
+          { onlyIfChanged: true },
+        ),
+      ]),
+    )
+    reencrypted += write.meta.changes
+  }
+  return { reencrypted }
 })

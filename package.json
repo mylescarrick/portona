@@ -1,6 +1,6 @@
 {
   "name": "portona",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OIDC secrets broker on Cloudflare Workers",
   "repository": "github:mylescarrick/portona",
   "private": true,
@@ -9,7 +9,8 @@
   "packageManager": "bun@1.4.5-canary.20261127.1",
   "bin": {
     "portona-assemble": "bin/portona-assemble.ts",
-    "broker-run": "client/broker-run.ts"
+    "broker-run": "client/broker-run.ts",
+    "portona-restore": "bin/portona-restore.ts"
   },
   "exports": {
     "./config": "./src/config.ts"
@@ -19,7 +20,7 @@
     "client",
     "dist",
     "migrations",
-    "src/config.ts",
+    "src",
     "LICENSE-APACHE",
     "LICENSE-MIT"
   ],

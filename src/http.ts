@@ -16,23 +16,26 @@ export const ExchangeRequest = Schema.Struct({ bundle: BundleName })
 // is not declared in the config.
 type PortonaEnv = Env & { readonly BROKER_MASTER_KEY_PREVIOUS?: string }
 
+export const masterKeysFor = (env: PortonaEnv) =>
+  Layer.effect(
+    MasterKeys,
+    Effect.gen(function* () {
+      const current = yield* importMasterKey(env.BROKER_MASTER_KEY)
+      const previous = env.BROKER_MASTER_KEY_PREVIOUS
+        ? yield* importMasterKey(env.BROKER_MASTER_KEY_PREVIOUS)
+        : undefined
+      return { current, previous }
+    }),
+  )
+
 export const servicesFor = (env: PortonaEnv) =>
   Layer.mergeAll(
     Layer.succeed(Db, env.DB),
     Layer.effect(Policies, decodePolicies(env.PORTONA_POLICIES)),
-    Layer.effect(
-      MasterKeys,
-      Effect.gen(function* () {
-        const current = yield* importMasterKey(env.BROKER_MASTER_KEY)
-        const previous = env.BROKER_MASTER_KEY_PREVIOUS
-          ? yield* importMasterKey(env.BROKER_MASTER_KEY_PREVIOUS)
-          : undefined
-        return { current, previous }
-      }),
-    ),
+    masterKeysFor(env),
   )
 
-const json = (status: number, body: unknown) =>
+export const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } })
 
 // POST /v1/exchange. Cheap checks run before anything is written to D1, so

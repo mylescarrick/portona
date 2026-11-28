@@ -58,14 +58,13 @@ export const verifyToken = Effect.fnUntraced(function* (token: string, audience:
 // Maps a verification failure to the refusal it means. Failures to fetch or
 // read the issuer's keys are not refusals of the token: they are the broker's
 // own outage, and are recorded as such.
+export const isJwksOutage = (error: unknown) =>
+  !(error instanceof errors.JOSEError) ||
+  error instanceof errors.JWKSTimeout ||
+  error instanceof errors.JWKSInvalid
+
 const refusalFor = (error: unknown): Refused | JwksUnavailable => {
-  if (
-    !(error instanceof errors.JOSEError) ||
-    error instanceof errors.JWKSTimeout ||
-    error instanceof errors.JWKSInvalid
-  ) {
-    return new JwksUnavailable({ message: String(error) })
-  }
+  if (isJwksOutage(error)) return new JwksUnavailable({ message: String(error) })
   if (error instanceof errors.JWTExpired) return new Refused({ reason: "expired" })
   if (error instanceof errors.JWTClaimValidationFailed) {
     if (error.claim === "iss") return new Refused({ reason: "wrong_iss" })

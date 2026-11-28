@@ -27,6 +27,12 @@ and admin pages; Effect holds the domain logic.
   every refusal returns the same 403, and broker failures return a 5xx without detail. The route
   file only passes the request and `env` to it.
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
+- `src/admin.ts` owns everything under `/admin`. `src/server.ts` sends every spelling of `/admin` to
+  it, and it verifies the Access token (`src/access.ts`) before serving the page or the JSON API.
+  Never add TanStack server functions: `/_serverFn` is refused, and privileged code must live under
+  `/admin/api`. Admin responses never include secret values.
+- The daily cron (`scheduled` in `src/server.ts`) backs up to R2 and prunes; `src/backup.ts` owns
+  the backup format and `bin/portona-restore.ts` turns a backup into a `cf d1 query --batch` file.
 
 ## Tests
 
