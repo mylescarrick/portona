@@ -181,24 +181,39 @@ function Admin() {
       <div className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-background md:ml-0">
         <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b px-6">
           <nav className="flex items-center gap-2 text-sm text-muted-foreground">
-            <span>Portona</span>
-            <span>/</span>
-            <span>Admin</span>
-            <span>/</span>
+            {/* Phones show only the current page, so the actions fit beside it. */}
+            <span className="hidden sm:inline">Portona</span>
+            <span className="hidden sm:inline">/</span>
+            <span className="hidden sm:inline">Admin</span>
+            <span className="hidden sm:inline">/</span>
             <span className="text-foreground">{current.label}</span>
           </nav>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="icon" aria-label="Refresh" onClick={() => void load()}>
               <RefreshCw />
             </Button>
-            <Button onClick={() => setAdding(configured[0] ?? "")} disabled={!configured.length}>
+            <Button
+              aria-label="New secret"
+              onClick={() => setAdding(configured[0] ?? "")}
+              disabled={!configured.length}
+            >
               <Plus data-icon="inline-start" />
-              New secret
+              New<span className="hidden sm:inline"> secret</span>
             </Button>
           </div>
         </header>
 
         <main className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
+          {/* The sidebar is hidden below md, so phones switch pages here. */}
+          <Tabs value={view} onValueChange={(v) => setView(v as View)} className="md:hidden">
+            <TabsList className="w-full">
+              {NAV.map(({ view: v, label }) => (
+                <TabsTrigger key={v} value={v}>
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
           {data.maintenance && (
             <div
               role="alert"
@@ -322,10 +337,10 @@ const headCell =
 
 function Stat({ label, value, detail }: { label: string; value: number; detail: string }) {
   return (
-    <div className="flex flex-col gap-1 p-5">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <span className="text-3xl font-medium tabular-nums">{value}</span>
-      <span className="text-xs text-muted-foreground">{detail}</span>
+    <div className="flex flex-col gap-0.5 px-3 py-3 sm:gap-1 sm:p-5">
+      <span className="text-xs text-muted-foreground sm:text-sm">{label}</span>
+      <span className="text-xl font-medium tabular-nums sm:text-3xl">{value}</span>
+      <span className="hidden text-xs text-muted-foreground sm:block">{detail}</span>
     </div>
   )
 }
@@ -356,7 +371,7 @@ function BundlesView({
         description="The secrets each bundle hands to the workloads its policy admits."
       />
       <Card className="gap-0 py-0">
-        <div className="grid divide-y sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <div className="grid grid-cols-4 divide-x">
           <Stat
             label="Bundles"
             value={data.bundles.length}
@@ -423,33 +438,54 @@ function BundlesView({
               <TableHeader className="border-t bg-muted/40">
                 <TableRow className="hover:bg-transparent">
                   <TableHead className={cn(headCell, "pl-5")}>Name</TableHead>
-                  <TableHead className={cn(headCell, "w-24")}>Version</TableHead>
-                  <TableHead className={cn(headCell, "w-36")}>Key</TableHead>
-                  <TableHead className={cn(headCell, "w-64")}>Updated</TableHead>
-                  <TableHead className={cn(headCell, "w-16 pr-5")} />
+                  <TableHead className={cn(headCell, "hidden w-24 sm:table-cell")}>
+                    Version
+                  </TableHead>
+                  <TableHead className={cn(headCell, "hidden w-36 sm:table-cell")}>Key</TableHead>
+                  <TableHead className={cn(headCell, "hidden w-64 sm:table-cell")}>
+                    Updated
+                  </TableHead>
+                  <TableHead className={cn(headCell, "w-14 pr-5 sm:w-16")} />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((s) => (
-                  <TableRow key={s.name} className="h-14">
-                    <TableCell className="truncate pl-5 font-mono">{s.name}</TableCell>
-                    <TableCell className="font-mono tabular-nums">v{s.version}</TableCell>
-                    <TableCell>
-                      {s.key_id === data.keyId ? (
-                        <StatusPill tone="success">Current key</StatusPill>
-                      ) : (
-                        <StatusPill tone="warning">Older key</StatusPill>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-mono text-xs">{when(s.updated_at)}</div>
-                      <div className="text-muted-foreground">{s.updated_by}</div>
-                    </TableCell>
-                    <TableCell className="pr-5 text-right">
-                      <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {rows.map((s) => {
+                  const pill =
+                    s.key_id === data.keyId ? (
+                      <StatusPill tone="success">Current key</StatusPill>
+                    ) : (
+                      <StatusPill tone="warning">Older key</StatusPill>
+                    )
+                  return (
+                    <TableRow key={s.name} className="h-14">
+                      <TableCell className="pl-5 whitespace-normal sm:truncate">
+                        <div className="font-mono break-all sm:truncate">{s.name}</div>
+                        {/* On phones the other columns are hidden and their values stack here. */}
+                        <div className="mt-1 flex flex-col gap-1 sm:hidden">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs tabular-nums">v{s.version}</span>
+                            {pill}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            <span className="font-mono">{when(s.updated_at)}</span> by{" "}
+                            {s.updated_by}
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell className="hidden font-mono tabular-nums sm:table-cell">
+                        v{s.version}
+                      </TableCell>
+                      <TableCell className="hidden sm:table-cell">{pill}</TableCell>
+                      <TableCell className="hidden sm:table-cell">
+                        <div className="font-mono text-xs">{when(s.updated_at)}</div>
+                        <div className="text-muted-foreground">{s.updated_by}</div>
+                      </TableCell>
+                      <TableCell className="pr-5 text-right">
+                        <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </TableBody>
             </Table>
           )}
@@ -533,33 +569,49 @@ function AuditView({ audit, onOlder }: { audit: Array<AuditRow>; onOlder: () => 
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent">
-                <TableHead className={cn(headCell, "pl-5")}>When</TableHead>
-                <TableHead className={headCell}>Event</TableHead>
-                <TableHead className={headCell}>Outcome</TableHead>
-                <TableHead className={cn(headCell, "pr-5")}>Actor</TableHead>
+                <TableHead className={cn(headCell, "hidden pl-5 sm:table-cell")}>When</TableHead>
+                <TableHead className={cn(headCell, "pl-5 sm:pl-2")}>Event</TableHead>
+                <TableHead className={cn(headCell, "hidden sm:table-cell")}>Outcome</TableHead>
+                <TableHead className={cn(headCell, "hidden pr-5 sm:table-cell")}>Actor</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.id} className="h-14">
-                  <TableCell className="pl-5 font-mono text-xs">{when(row.at)}</TableCell>
-                  <TableCell className="whitespace-normal">
+                  <TableCell className="hidden pl-5 font-mono text-xs sm:table-cell">
+                    {when(row.at)}
+                  </TableCell>
+                  <TableCell className="py-3 pr-5 pl-5 whitespace-normal sm:py-2 sm:pr-2 sm:pl-2">
                     <div>
                       <span className="font-medium">{row.action}</span>{" "}
                       <span className="font-mono">{row.bundle}</span>
                     </div>
                     {row.names.length > 0 && (
-                      <div className="font-mono text-xs text-muted-foreground">
+                      <div className="font-mono text-xs break-all text-muted-foreground sm:break-normal">
                         {row.names.join(", ")}
                       </div>
                     )}
+                    {/* On phones the other columns are hidden and their values stack here. */}
+                    <div className="mt-1 flex flex-col items-start gap-1 sm:hidden">
+                      <StatusPill tone={outcomeTone(row.outcome)}>
+                        <span className="font-mono">{row.outcome}</span>
+                      </StatusPill>
+                      <div className="text-xs text-muted-foreground">
+                        <span className="font-mono">{when(row.at)}</span> by {row.actor}
+                      </div>
+                      {row.thread_id && (
+                        <div className="font-mono text-xs text-muted-foreground">
+                          {row.thread_id}
+                        </div>
+                      )}
+                    </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <StatusPill tone={outcomeTone(row.outcome)}>
                       <span className="font-mono">{row.outcome}</span>
                     </StatusPill>
                   </TableCell>
-                  <TableCell className="pr-5">
+                  <TableCell className="hidden pr-5 sm:table-cell">
                     <div>{row.actor}</div>
                     {row.thread_id && (
                       <div className="font-mono text-xs text-muted-foreground">{row.thread_id}</div>
