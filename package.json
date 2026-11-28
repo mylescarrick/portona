@@ -1,32 +1,50 @@
 {
   "name": "portona",
+  "version": "0.1.0",
+  "description": "OIDC secrets broker on Cloudflare Workers",
+  "repository": "github:mylescarrick/portona",
   "private": true,
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "packageManager": "bun@1.4.5-canary.20261127.1",
+  "bin": {
+    "portona-assemble": "bin/portona-assemble.ts"
+  },
+  "exports": {
+    "./config": "./src/config.ts"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "src/config.ts",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
-    "build:staging": "CLOUDFLARE_VITE_FORCE_BUILD_OUTPUT=true vite build --mode staging",
+    "build:release": "cf build && rm -rf dist && mkdir -p dist && cp -R .cloudflare/output/v1/workers/default dist/worker",
     "types": "cf workers types"
   },
   "dependencies": {
-    "@tanstack/react-router": "1.170.46",
-    "@tanstack/react-start": "1.169.7",
-    "effect": "4.1.7",
-    "jose": "6.2.18",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@cloudflare/build-output-utils": "1.0.0-rc.5",
+    "@cloudflare/config": "1.0.0-rc.5",
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-rc.6",
     "@cloudflare/workers-types": "5.20261128.1",
+    "@tanstack/react-router": "1.170.46",
+    "@tanstack/react-start": "1.169.7",
     "@types/bun": "1.4.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "cf": "1.0.0-rc.6",
+    "jose": "6.2.18",
     "miniflare": "5.20261127.0-beta",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.0.2",
     "vite": "8.4.0"
   }

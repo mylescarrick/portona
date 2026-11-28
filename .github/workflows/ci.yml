@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The Bun pinned in package.json. Canary builds are published on npm,
+      # not as GitHub releases, so install from there.
+      - run: npm install -g "$(jq -r .packageManager package.json)"
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+      - run: bun check
+      - run: bun lint
+      - run: bun fmt --check
+      - run: bun test

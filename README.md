@@ -21,12 +21,28 @@ bun lint
 bun fmt
 ```
 
-Builds use the `cf` CLI and `cloudflare.config.ts`; there is no Wrangler config.
+Builds use the `cf` CLI and `cloudflare.config.ts`; there is no Wrangler config. The config in this
+repository is for local development only.
+
+## Deploying your own
+
+Portona is the engine; each deployment lives in its own repository, usually private, holding its
+access policies and Cloudflare settings. A deployment repository needs:
+
+- `package.json` depending on a Portona release tarball, such as
+  `https://github.com/mylescarrick/portona/releases/download/v0.1.0/portona-0.1.0.tgz`
+- `cloudflare.config.ts` with the Worker's name, `DB` (D1), `BACKUPS` (R2), `BROKER_AUDIENCE`, and
+  `PORTONA_POLICIES: bindings.json(policies)`
+- `policies.ts`, typed with `import type { Policies } from "portona/config"`
+
+Then:
 
 ```sh
-bun run build          # production: portona
-bun run build:staging  # staging: portona-staging
+bunx portona-assemble [--mode staging]   # validates policies, writes .cloudflare/output
+bunx cf deploy --prebuilt
 ```
+
+Releases are built by CI when a `v*` tag is pushed.
 
 ## License
 

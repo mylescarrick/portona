@@ -1,0 +1,28 @@
+name: Release
+
+# Push a tag such as v0.1.0, matching package.json's version, to publish the
+# prebuilt Worker that deployment repositories install.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install -g "$(jq -r .packageManager package.json)"
+      - run: bun install --frozen-lockfile
+      - name: Tag matches package.json
+        run: test "v$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
+      - run: bun run build:release
+      - run: bun pm pack
+      - run: gh release create "$GITHUB_REF_NAME" portona-*.tgz --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

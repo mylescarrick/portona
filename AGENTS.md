@@ -14,9 +14,11 @@ and admin pages; Effect holds the domain logic.
 ## Toolchain notes
 
 - Use the `cf` CLI and `cloudflare.config.ts`. Never add Wrangler or a `wrangler.jsonc`.
-- `cf build --mode` is ignored for TanStack Start projects (cf 1.0.0-rc.6). Staging builds go through
-  `bun run build:staging`, which calls Vite with `--mode staging`; deploy that output with
-  `cf deploy --prebuilt`.
+- This repository is the generic engine. Deployments, with their policies, account IDs and names,
+  live in separate repositories that run `bin/portona-assemble.ts` on a release built by
+  `bun run build:release`. Never add deployment-specific values here.
+- `cf build --mode` is ignored for TanStack Start projects (cf 1.0.0-rc.6); `portona-assemble --mode`
+  is where modes take effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 
 ## Tests
@@ -26,5 +28,6 @@ and admin pages; Effect holds the domain logic.
 
 ## Policies
 
-Access policies live in `src/policies.ts` and change only through a reviewed commit. Never match on
-`email` or `workspace_id` claims.
+`src/config.ts` defines the policy schema that deployments write against; the Worker receives them
+in the `PORTONA_POLICIES` binding. Decode policies strictly (`onExcessProperty: "error"`) so a
+misspelt claim fails instead of being dropped. Never match on `email` or `workspace_id` claims.

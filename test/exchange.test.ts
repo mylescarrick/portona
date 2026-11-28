@@ -6,13 +6,15 @@ import { exchange } from "../src/exchange"
 import type { RefusalReason } from "../src/refusal"
 import { Db, setSecret } from "../src/store"
 import { effect } from "./effect"
-import { AUDIENCE, sign, signHs256, TestJwks, unsigned, validClaims } from "./issuer"
+import { Policies } from "../src/policies"
+import { AUDIENCE, sign, signHs256, TEST_POLICIES, TestJwks, unsigned, validClaims } from "./issuer"
 import { startMiniflare } from "./miniflare"
 
 const { db } = await startMiniflare()
 const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const layer = Layer.mergeAll(
   Layer.succeed(Db, db),
+  Layer.succeed(Policies, TEST_POLICIES),
   TestJwks,
   Layer.effect(
     MasterKeys,
@@ -23,12 +25,12 @@ const layer = Layer.mergeAll(
 await Effect.runPromise(
   Effect.gen(function* () {
     yield* setSecret({
-      bundle: "outlearn-sync",
+      bundle: "acme/sync",
       name: "EMDASH_TOKEN",
       value: "emdash-1",
       actor: "seed",
     })
-    yield* setSecret({ bundle: "outlearn-sync", name: "OTHER", value: "other-1", actor: "seed" })
+    yield* setSecret({ bundle: "acme/sync", name: "OTHER", value: "other-1", actor: "seed" })
   }).pipe(Effect.provide(layer)),
 )
 
@@ -43,9 +45,7 @@ const lastAudit = () =>
 // log with no secret names.
 const expectRefused = (token: string, reason: RefusalReason, outcome: string = reason) =>
   Effect.gen(function* () {
-    const error = yield* Effect.flip(
-      exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE }),
-    )
+    const error = yield* Effect.flip(exchange({ token, bundle: "acme/sync", audience: AUDIENCE }))
     expect(error).toMatchObject({ _tag: "Refused", reason })
     expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
   })
@@ -65,7 +65,7 @@ describe("exchange", () => {
       Effect.gen(function* () {
         const result = yield* exchange({
           token: yield* mint(),
-          bundle: "outlearn-sync",
+          bundle: "acme/sync",
           audience: AUDIENCE,
         })
         expect(result).toEqual({
@@ -73,8 +73,7 @@ describe("exchange", () => {
           expiresAt: "2026-11-28T00:01:00.000Z",
         })
         expect(yield* lastAudit()).toMatchObject({
-          actor:
-            "user:user_01JX3S933FGJBRB2AJBAHFQ0DM:project:15142db5-3cd4-4b9b-9d5b-feb53660f3ec",
+          actor: "user:user_test:project:project-test",
           outcome: "ok",
           names: '["EMDASH_TOKEN","OTHER"]',
         })
@@ -88,7 +87,7 @@ describe("exchange", () => {
       Effect.gen(function* () {
         const token = yield* mint()
         yield* TestClock.adjust(Duration.seconds(60 + 50))
-        yield* exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE })
+        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
       }),
     layer,
   )
@@ -100,7 +99,7 @@ describe("exchange", () => {
         const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
         yield* exchange({
           token: yield* mint({ exp: now + 3600 }),
-          bundle: "outlearn-sync",
+          bundle: "acme/sync",
           audience: AUDIENCE,
         })
       }),
@@ -235,7 +234,7 @@ describe("exchange refuses", () => {
     () =>
       Effect.gen(function* () {
         const token = yield* mint()
-        yield* exchange({ token, bundle: "outlearn-sync", audience: AUDIENCE })
+        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
         yield* expectRefused(token, "replayed_jti")
       }),
     layer,
@@ -245,10 +244,14 @@ describe("exchange refuses", () => {
     "a bundle no policy covers, as it refuses any other",
     () =>
       Effect.gen(function* () {
-        const token = yield* mint()
-        const error = yield* Effect.flip(exchange({ token, bundle: "nope", audience: AUDIENCE }))
-        expect(error).toMatchObject({ _tag: "Refused", reason: "unknown_bundle" })
-        expect(yield* lastAudit()).toMatchObject({ outcome: "unknown_bundle", names: "[]" })
+        // "constructor" is a key every object inherits; it must not count as a bundle.
+        for (const bundle of ["acme/nope", "constructor"]) {
+          const error = yield* Effect.flip(
+            exchange({ token: yield* mint(), bundle, audience: AUDIENCE }),
+          )
+          expect(error).toMatchObject({ _tag: "Refused", reason: "unknown_bundle" })
+          expect(yield* lastAudit()).toMatchObject({ outcome: "unknown_bundle", names: "[]" })
+        }
       }),
     layer,
   )
@@ -263,8 +266,8 @@ effect(
           db
             .prepare(
               `update secrets set (iv, ciphertext) =
-                 (select iv, ciphertext from secrets where bundle = 'outlearn-sync' and name = ?)
-               where bundle = 'outlearn-sync' and name = ?`,
+                 (select iv, ciphertext from secrets where bundle = 'acme/sync' and name = ?)
+               where bundle = 'acme/sync' and name = ?`,
             )
             .bind(from, to)
             .run(),
@@ -274,7 +277,7 @@ effect(
       )
       yield* copy("EMDASH_TOKEN", "OTHER")
       const error = yield* Effect.flip(
-        exchange({ token: yield* mint(), bundle: "outlearn-sync", audience: AUDIENCE }),
+        exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
       ).pipe(
         Effect.ensuring(
           Effect.promise(() =>

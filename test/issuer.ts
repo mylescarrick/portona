@@ -1,5 +1,6 @@
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose"
 import { Layer } from "effect"
+import type { Policies } from "../src/config"
 import { AMP_ISSUER, Jwks } from "../src/token"
 
 // A stand-in for Amp's workload identity issuer. Tokens are real RS256 JWTs;
@@ -12,15 +13,23 @@ const jwk = { ...(await exportJWK(issuerKey.publicKey)), kid: "issuer", alg: "RS
 
 export const TestJwks = Layer.succeed(Jwks, createLocalJWKSet({ keys: [jwk] }))
 
-// Claims of a token the outlearn-sync policy accepts, minted at `nowMs`.
+// The policies the tests run against, as a deployment would configure them.
+export const TEST_POLICIES = {
+  "acme/sync": {
+    issuer: "amp",
+    claims: { user_id: "user_test", project_id: "project-test", token_use: "exchanged" },
+  },
+} satisfies Policies
+
+// Claims of a token the acme/sync policy accepts, minted at `nowMs`.
 export const validClaims = (nowMs: number): JWTPayload & Record<string, unknown> => {
   const now = Math.floor(nowMs / 1000)
   return {
     iss: AMP_ISSUER,
     aud: AUDIENCE,
-    sub: "user:user_01JX3S933FGJBRB2AJBAHFQ0DM:project:15142db5-3cd4-4b9b-9d5b-feb53660f3ec",
-    user_id: "user_01JX3S933FGJBRB2AJBAHFQ0DM",
-    project_id: "15142db5-3cd4-4b9b-9d5b-feb53660f3ec",
+    sub: "user:user_test:project:project-test",
+    user_id: "user_test",
+    project_id: "project-test",
     token_use: "exchanged",
     thread_id: "T-test",
     iat: now,

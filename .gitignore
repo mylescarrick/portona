@@ -1,7 +1,7 @@
-node_modules
-dist
-.cloudflare
-.wrangler
-.tanstack
-.output
 *.local
+.cloudflare
+.output
+.tanstack
+.wrangler
+dist
+node_modules

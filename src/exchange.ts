@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { decrypt, type DecryptFailed } from "./crypto"
-import { mismatchedClaim, policies } from "./policies"
+import { mismatchedClaim, Policies, policyFor } from "./policies"
 import { outcomeOf, Refused } from "./refusal"
 import { claimJti, loadBundle, writeAudit } from "./store"
 import { verifyToken, type AmpClaims } from "./token"
@@ -51,7 +51,7 @@ const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: AmpClai
   // Every verified token is single-use, whether or not its policy matches.
   yield* claimJti(claims.jti, claims.exp)
 
-  const policy = policies[input.bundle]
+  const policy = policyFor(yield* Policies, input.bundle)
   if (!policy) return yield* new Refused({ reason: "unknown_bundle" })
   const mismatch = mismatchedClaim(policy, claims)
   if (mismatch) return yield* new Refused({ reason: "policy_mismatch", detail: mismatch })

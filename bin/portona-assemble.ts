@@ -1,0 +1,67 @@
+#!/usr/bin/env bun
+// Assembles a deployable Build Output from this package's prebuilt Worker and
+// the cloudflare.config.ts in the current directory. Run it in a deployment
+// repository, then deploy with `cf deploy --prebuilt`.
+//
+//   portona-assemble [--mode <mode>]
+//
+// The deployment's config supplies the Worker's name, bindings, triggers and
+// PORTONA_POLICIES; the compatibility date and flags come from the prebuilt
+// Worker, because its code was bundled for them.
+import { resolveAndParseConfig, type ParsedBuildOutputWorkerConfig } from "@cloudflare/config"
+import { getWorkerDir, writeRootConfig, writeWorkerConfig } from "@cloudflare/build-output-utils"
+import { Effect } from "effect"
+import { cp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { parseArgs } from "node:util"
+import { pathToFileURL } from "node:url"
+import packageJson from "../package.json" with { type: "json" }
+import { decodePolicies } from "../src/config"
+
+const { values } = parseArgs({ options: { mode: { type: "string", default: "production" } } })
+const buildContext = { mode: values.mode, isPreview: false }
+const root = process.cwd()
+const prebuilt = join(import.meta.dir, "..", "dist", "worker")
+
+const fail = (message: string): never => {
+  console.error(`portona-assemble: ${message}`)
+  process.exit(1)
+}
+
+const { default: input } = (await import(
+  pathToFileURL(join(root, "cloudflare.config.ts")).href
+)) as { default: unknown }
+const parsed = await resolveAndParseConfig(input, buildContext)
+if (!parsed.success) fail(`invalid cloudflare.config.ts\n${parsed.error.message}`)
+const { worker, ...settings } = parsed.data!
+if (!worker) fail("cloudflare.config.ts defines no worker")
+
+const policies = worker!.env?.PORTONA_POLICIES
+if (policies?.type !== "json") fail("env.PORTONA_POLICIES must be a bindings.json(...) value")
+await Effect.runPromise(decodePolicies(policies.value)).catch((error) =>
+  fail(`invalid PORTONA_POLICIES\n${String(error)}`),
+)
+
+const built = (await Bun.file(
+  join(prebuilt, "worker.config.json"),
+).json()) as ParsedBuildOutputWorkerConfig
+await rm(join(root, ".cloudflare", "output"), { recursive: true, force: true })
+const dir = getWorkerDir(root)
+await cp(join(prebuilt, "bundle"), join(dir, "bundle"), { recursive: true })
+await cp(join(prebuilt, "assets"), join(dir, "assets"), { recursive: true })
+await writeWorkerConfig({
+  root,
+  config: {
+    ...worker!,
+    compatibilityDate: built.compatibilityDate,
+    compatibilityFlags: built.compatibilityFlags,
+  },
+  manifest: built.manifest,
+})
+await writeRootConfig({
+  root,
+  settings,
+  buildContext,
+  producer: { name: "portona-assemble", version: packageJson.version },
+})
+console.log(`Assembled ${worker!.name} (portona ${packageJson.version}, mode ${values.mode})`)
