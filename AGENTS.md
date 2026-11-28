@@ -21,6 +21,13 @@ and admin pages; Effect holds the domain logic.
   is where modes take effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 
+## UI
+
+- shadcn/ui (radix-nova), Tailwind CSS v4 and lucide-react. Load the `designing-portona-ui` skill
+  before building or restyling any page. Add components with `bunx shadcn@4.23.1 add <name> -y`.
+- UI packages are devDependencies: they are bundled into the Worker at build time, and releases ship
+  the prebuilt bundle.
+
 ## HTTP
 
 - `src/http.ts` owns `/v1/exchange`: rate limit, bearer and body checks run before any D1 write;

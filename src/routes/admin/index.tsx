@@ -1,17 +1,83 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { useCallback, useEffect, useState, type FormEvent } from "react"
-import type { AuditRow, SecretInfo } from "../../store"
+import {
+  BookOpen,
+  Boxes,
+  CircleAlert,
+  CircleCheck,
+  CircleUser,
+  DoorOpen,
+  Info,
+  KeyRound,
+  Package,
+  Plus,
+  RefreshCw,
+  ScrollText,
+  Trash2,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react"
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { cn } from "@/lib/utils"
+import type { AuditRow, SecretInfo } from "@/store"
 
 // The admin page renders in the browser and calls the JSON API in
 // src/admin.ts, which checks every request. It never receives a secret's
-// value; it only sends new ones.
+// value; it only sends new ones. Design: .agents/skills/designing-portona-ui.
 export const Route = createFileRoute("/admin/")({ ssr: false, component: Admin })
 
-type Bundles = {
-  admin: string
-  keyId: string
-  bundles: Array<{ bundle: string; configured: boolean; secrets: Array<SecretInfo> }>
-}
+type Bundle = { bundle: string; configured: boolean; secrets: Array<SecretInfo> }
+type Bundles = { admin: string; keyId: string; bundles: Array<Bundle> }
+type View = "bundles" | "audit" | "keys"
+type Notice = { ok: boolean; text: string }
+
+const AUDIT_PAGE_SIZE = 50
+const DOCS_URL = "https://github.com/mylescarrick/portona#admin-pages"
+
+const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
+  { view: "bundles", label: "Bundles", icon: Boxes },
+  { view: "audit", label: "Audit log", icon: ScrollText },
+  { view: "keys", label: "Master key", icon: KeyRound },
+]
 
 const call = async <T,>(path: string, body?: unknown): Promise<T> => {
   const response = await fetch(`/admin/api/${path}`, {
@@ -24,19 +90,28 @@ const call = async <T,>(path: string, body?: unknown): Promise<T> => {
   return json
 }
 
-const when = (iso: string) => new Date(iso).toLocaleString()
+const when = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  })
 
 function Admin() {
+  const [view, setView] = useState<View>("bundles")
   const [data, setData] = useState<Bundles>()
   const [audit, setAudit] = useState<Array<AuditRow>>([])
-  const [message, setMessage] = useState<string>()
+  const [notice, setNotice] = useState<Notice>()
+  const [adding, setAdding] = useState<string>()
 
   const load = useCallback(async () => {
     try {
       setData(await call<Bundles>("bundles"))
       setAudit((await call<{ entries: Array<AuditRow> }>("audit")).entries)
     } catch (error) {
-      setMessage(`Could not load: ${(error as Error).message}`)
+      setNotice({ ok: false, text: `Could not load: ${(error as Error).message}` })
     }
   }, [])
   useEffect(() => void load(), [load])
@@ -44,183 +119,623 @@ function Admin() {
   const act = async (label: string, run: () => Promise<unknown>) => {
     try {
       await run()
-      setMessage(label)
+      setNotice({ ok: true, text: label })
     } catch (error) {
-      setMessage(`Failed: ${(error as Error).message}`)
+      setNotice({ ok: false, text: `Failed: ${(error as Error).message}` })
     }
     await load()
   }
 
-  const olderAudit = async () => {
-    const before = audit.at(-1)?.id
-    const page = await call<{ entries: Array<AuditRow> }>(`audit?before=${before}`)
-    setAudit([...audit, ...page.entries])
+  if (!data) {
+    return (
+      <main className="grid min-h-svh place-items-center text-sm text-muted-foreground">
+        {notice?.text ?? "Loading…"}
+      </main>
+    )
   }
 
-  if (!data) return <main style={styles.main}>{message ?? "Loading…"}</main>
-  const stale = data.bundles.flatMap((b) => b.secrets).filter((s) => s.key_id !== data.keyId)
+  const configured = data.bundles.filter((b) => b.configured).map((b) => b.bundle)
+  const current = NAV.find((n) => n.view === view)!
 
   return (
-    <main style={styles.main}>
-      <header style={styles.header}>
-        <h1 style={{ margin: 0 }}>Portona admin</h1>
-        <span style={styles.muted}>{data.admin}</span>
-      </header>
-      {message && <p style={styles.message}>{message}</p>}
+    <div className="flex min-h-svh bg-muted/60">
+      <aside className="hidden w-60 shrink-0 flex-col gap-6 p-3 md:flex">
+        <div className="flex items-center gap-2 px-2 pt-2">
+          <span className="grid size-7 place-items-center rounded-lg bg-brand text-white">
+            <DoorOpen className="size-4" />
+          </span>
+          <span className="font-medium">Portona</span>
+        </div>
+        <nav className="flex flex-col gap-0.5">
+          {NAV.map(({ view: v, label, icon: Icon }) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setView(v)}
+              aria-current={v === view ? "page" : undefined}
+              className={cn(
+                "flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-foreground/80 hover:bg-background/60",
+                v === view && "bg-background font-medium text-foreground shadow-xs",
+              )}
+            >
+              <Icon className="size-4 text-muted-foreground" />
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto flex flex-col gap-0.5">
+          <a
+            href={DOCS_URL}
+            className="flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-foreground/80 hover:bg-background/60"
+          >
+            <BookOpen className="size-4 text-muted-foreground" />
+            Docs
+          </a>
+          <div className="flex h-8 items-center gap-2 px-2 text-sm text-muted-foreground">
+            <CircleUser className="size-4 shrink-0" />
+            <span className="truncate">{data.admin}</span>
+          </div>
+        </div>
+      </aside>
 
-      <section>
-        <h2>Bundles</h2>
-        {data.bundles.map(({ bundle, configured, secrets }) => (
-          <div key={bundle} style={styles.card}>
-            <h3 style={{ marginTop: 0 }}>
-              {bundle} {!configured && <span style={styles.warn}>not in policies</span>}
-            </h3>
-            {secrets.length === 0 ? (
-              <p style={styles.muted}>No secrets.</p>
-            ) : (
-              <table style={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={styles.th}>Name</th>
-                    <th style={styles.th}>Version</th>
-                    <th style={styles.th}>Updated</th>
-                    <th style={styles.th}>By</th>
-                    <th style={styles.th} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {secrets.map((s) => (
-                    <tr key={s.name}>
-                      <td style={styles.td}>
-                        <code>{s.name}</code>
-                      </td>
-                      <td style={styles.td}>{s.version}</td>
-                      <td style={styles.td}>{when(s.updated_at)}</td>
-                      <td style={styles.td}>{s.updated_by}</td>
-                      <td style={styles.td}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            confirm(`Delete ${s.name} from ${bundle}?`) &&
-                            act(`Deleted ${s.name}`, () => call("delete", { bundle, name: s.name }))
-                          }
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+      <div className="m-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-background md:ml-0">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b px-6">
+          <nav className="flex items-center gap-2 text-sm text-muted-foreground">
+            <span>Portona</span>
+            <span>/</span>
+            <span>Admin</span>
+            <span>/</span>
+            <span className="text-foreground">{current.label}</span>
+          </nav>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="icon" aria-label="Refresh" onClick={() => void load()}>
+              <RefreshCw />
+            </Button>
+            <Button onClick={() => setAdding(configured[0] ?? "")} disabled={!configured.length}>
+              <Plus data-icon="inline-start" />
+              New secret
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
+          {notice && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+            >
+              {notice.ok ? (
+                <CircleCheck className="size-4 text-success" />
+              ) : (
+                <CircleAlert className="size-4 text-destructive" />
+              )}
+              {notice.text}
+            </div>
+          )}
+          {view === "bundles" && (
+            <BundlesView
+              data={data}
+              audit={audit}
+              onAdd={setAdding}
+              onShowKeys={() => setView("keys")}
+              onDelete={(bundle, name) =>
+                act(`Deleted ${name} from ${bundle}`, () => call("delete", { bundle, name }))
+              }
+            />
+          )}
+          {view === "audit" && (
+            <AuditView
+              audit={audit}
+              onOlder={async () => {
+                const page = await call<{ entries: Array<AuditRow> }>(
+                  `audit?before=${audit.at(-1)?.id}`,
+                )
+                setAudit([...audit, ...page.entries])
+              }}
+            />
+          )}
+          {view === "keys" && (
+            <KeysView
+              data={data}
+              onReencrypt={() =>
+                act("Re-encrypted with the current key", () => call("reencrypt", {}))
+              }
+            />
+          )}
+        </main>
+      </div>
+
+      <SetSecretDialog
+        bundles={configured}
+        bundle={adding}
+        onClose={() => setAdding(undefined)}
+        onSave={(bundle, name, value) =>
+          act(`Saved ${name} in ${bundle}`, () => call("set", { bundle, name, value }))
+        }
+      />
+    </div>
+  )
+}
+
+function PageHeader({ title, description }: { title: string; description: string }) {
+  return (
+    <div>
+      <h1 className="text-xl font-medium">{title}</h1>
+      <p className="text-sm text-muted-foreground">{description}</p>
+    </div>
+  )
+}
+
+function IconTile({
+  icon: Icon,
+  tone = "neutral",
+}: {
+  icon: LucideIcon
+  tone?: "neutral" | "warning"
+}) {
+  return (
+    <span
+      className={cn(
+        "grid size-8 shrink-0 place-items-center rounded-lg",
+        tone === "neutral" ? "bg-muted text-muted-foreground" : "bg-warning/10 text-warning",
+      )}
+    >
+      <Icon className="size-4" />
+    </span>
+  )
+}
+
+const TONES = {
+  success: "bg-success",
+  warning: "bg-warning",
+  destructive: "bg-destructive",
+  info: "bg-info",
+} as const
+
+function StatusPill({ tone, children }: { tone: keyof typeof TONES; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs">
+      <span className={cn("size-1.5 rounded-full", TONES[tone])} />
+      {children}
+    </span>
+  )
+}
+
+const headCell =
+  "h-9 font-mono text-[11px] font-normal tracking-wide text-muted-foreground uppercase"
+
+function Stat({ label, value, detail }: { label: string; value: number; detail: string }) {
+  return (
+    <div className="flex flex-col gap-1 p-5">
+      <span className="text-sm text-muted-foreground">{label}</span>
+      <span className="text-3xl font-medium tabular-nums">{value}</span>
+      <span className="text-xs text-muted-foreground">{detail}</span>
+    </div>
+  )
+}
+
+function BundlesView({
+  data,
+  audit,
+  onAdd,
+  onDelete,
+  onShowKeys,
+}: {
+  data: Bundles
+  audit: Array<AuditRow>
+  onAdd: (bundle: string) => void
+  onDelete: (bundle: string, name: string) => Promise<void>
+  onShowKeys: () => void
+}) {
+  const secrets = data.bundles.flatMap((b) => b.secrets)
+  const stale = secrets.filter((s) => s.key_id !== data.keyId)
+  const unconfigured = data.bundles.filter((b) => !b.configured).length
+  const exchanges = audit.filter((row) => row.action === "exchange")
+  const granted = exchanges.filter((row) => row.outcome === "ok").length
+
+  return (
+    <>
+      <PageHeader
+        title="Bundles"
+        description="The secrets each bundle hands to the workloads its policy admits."
+      />
+      <Card className="gap-0 py-0">
+        <div className="grid divide-y sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <Stat
+            label="Bundles"
+            value={data.bundles.length}
+            detail={unconfigured ? `${unconfigured} not in policies` : "All in policies"}
+          />
+          <Stat label="Secrets" value={secrets.length} detail="Values never shown" />
+          <Stat label="Granted" value={granted} detail="Recent exchanges" />
+          <Stat label="Refused" value={exchanges.length - granted} detail="Recent exchanges" />
+        </div>
+        <div className="flex items-center gap-2 border-t bg-muted/40 px-5 py-3 text-sm">
+          {stale.length > 0 ? (
+            <>
+              <TriangleAlert className="size-4 text-warning" />
+              <span>
+                {stale.length} {stale.length === 1 ? "secret uses" : "secrets use"} an older master
+                key.
+              </span>
+              <Button variant="outline" size="sm" className="ml-auto" onClick={onShowKeys}>
+                Re-encrypt
+              </Button>
+            </>
+          ) : (
+            <>
+              <Info className="size-4 text-muted-foreground" />
+              <span>
+                Every secret is encrypted with the current key{" "}
+                <span className="font-mono">{data.keyId}</span>.
+              </span>
+            </>
+          )}
+        </div>
+      </Card>
+
+      {data.bundles.map(({ bundle, configured, secrets: rows }) => (
+        <Card key={bundle} className="gap-0 py-0">
+          <div className="flex items-center justify-between gap-4 px-5 py-4">
+            <div className="flex items-center gap-3">
+              <IconTile icon={Package} tone={configured ? "neutral" : "warning"} />
+              <div>
+                <div className="font-mono font-medium">{bundle}</div>
+                <div className="text-muted-foreground">
+                  {rows.length} {rows.length === 1 ? "secret" : "secrets"}
+                  {!configured && (
+                    <span className="ml-2 rounded-sm bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
+                      Not in policies
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
             {configured && (
-              <SetSecret
-                onSet={(name, value) =>
-                  act(`Saved ${name}`, () => call("set", { bundle, name, value }))
-                }
-              />
+              <Button variant="outline" size="sm" onClick={() => onAdd(bundle)}>
+                <Plus data-icon="inline-start" />
+                Add secret
+              </Button>
             )}
           </div>
-        ))}
-      </section>
-
-      <section>
-        <h2>Master key</h2>
-        <p>
-          Current key <code>{data.keyId}</code>.{" "}
-          {stale.length === 0
-            ? "Every secret is encrypted with it."
-            : `${stale.length} secret(s) use an older key.`}
-        </p>
-        <button
-          type="button"
-          disabled={stale.length === 0}
-          onClick={() => act("Re-encrypted", () => call<{ reencrypted: number }>("reencrypt", {}))}
-        >
-          Re-encrypt with the current key
-        </button>
-      </section>
-
-      <section>
-        <h2>Audit log</h2>
-        <table style={styles.table}>
-          <thead>
-            <tr>
-              <th style={styles.th}>When</th>
-              <th style={styles.th}>Action</th>
-              <th style={styles.th}>Bundle</th>
-              <th style={styles.th}>Names</th>
-              <th style={styles.th}>Outcome</th>
-              <th style={styles.th}>Actor</th>
-            </tr>
-          </thead>
-          <tbody>
-            {audit.map((row) => (
-              <tr key={row.id}>
-                <td style={styles.td}>{when(row.at)}</td>
-                <td style={styles.td}>{row.action}</td>
-                <td style={styles.td}>{row.bundle}</td>
-                <td style={styles.td}>{row.names.join(", ")}</td>
-                <td style={styles.td}>{row.outcome}</td>
-                <td style={styles.td}>
-                  {row.actor}
-                  {row.thread_id && <div style={styles.muted}>{row.thread_id}</div>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {audit.length > 0 && audit.length % 50 === 0 && (
-          <button type="button" onClick={() => void olderAudit()}>
-            Older
-          </button>
-        )}
-      </section>
-    </main>
+          {rows.length === 0 ? (
+            <p className="border-t px-5 py-4 text-muted-foreground">
+              No secrets yet. Add one to start handing it out.
+            </p>
+          ) : (
+            <Table className="table-fixed">
+              <TableHeader className="border-t bg-muted/40">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className={cn(headCell, "pl-5")}>Name</TableHead>
+                  <TableHead className={cn(headCell, "w-24")}>Version</TableHead>
+                  <TableHead className={cn(headCell, "w-36")}>Key</TableHead>
+                  <TableHead className={cn(headCell, "w-64")}>Updated</TableHead>
+                  <TableHead className={cn(headCell, "w-16 pr-5")} />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((s) => (
+                  <TableRow key={s.name} className="h-14">
+                    <TableCell className="truncate pl-5 font-mono">{s.name}</TableCell>
+                    <TableCell className="font-mono tabular-nums">v{s.version}</TableCell>
+                    <TableCell>
+                      {s.key_id === data.keyId ? (
+                        <StatusPill tone="success">Current key</StatusPill>
+                      ) : (
+                        <StatusPill tone="warning">Older key</StatusPill>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="font-mono text-xs">{when(s.updated_at)}</div>
+                      <div className="text-muted-foreground">{s.updated_by}</div>
+                    </TableCell>
+                    <TableCell className="pr-5 text-right">
+                      <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </Card>
+      ))}
+    </>
   )
 }
 
-function SetSecret({ onSet }: { onSet: (name: string, value: string) => Promise<void> }) {
+function DeleteSecret({
+  bundle,
+  name,
+  onDelete,
+}: {
+  bundle: string
+  name: string
+  onDelete: (bundle: string, name: string) => Promise<void>
+}) {
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={`Delete ${name}`}>
+          <Trash2 />
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete {name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Workloads using {bundle} stop receiving it at their next exchange. This can't be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => void onDelete(bundle, name)}>
+            Delete
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+const FILTERS = {
+  all: () => true,
+  exchanges: (row: AuditRow) => row.action === "exchange",
+  changes: (row: AuditRow) => row.action !== "exchange",
+  refused: (row: AuditRow) => row.outcome !== "ok" && !row.outcome.startsWith("ok:"),
+}
+
+const outcomeTone = (outcome: string) =>
+  outcome === "ok" || outcome.startsWith("ok:")
+    ? "success"
+    : outcome.startsWith("error:")
+      ? "destructive"
+      : "warning"
+
+function AuditView({ audit, onOlder }: { audit: Array<AuditRow>; onOlder: () => Promise<void> }) {
+  const [filter, setFilter] = useState<keyof typeof FILTERS>("all")
+  const rows = audit.filter(FILTERS[filter])
+  return (
+    <>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <PageHeader
+          title="Audit log"
+          description="Every exchange and change, newest first. Kept for 90 days."
+        />
+        <Tabs value={filter} onValueChange={(v) => setFilter(v as keyof typeof FILTERS)}>
+          <TabsList>
+            <TabsTrigger value="all">All</TabsTrigger>
+            <TabsTrigger value="exchanges">Exchanges</TabsTrigger>
+            <TabsTrigger value="changes">Changes</TabsTrigger>
+            <TabsTrigger value="refused">Refused</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      <Card className="gap-0 py-0">
+        {rows.length === 0 ? (
+          <p className="px-5 py-4 text-muted-foreground">Nothing recorded yet.</p>
+        ) : (
+          <Table>
+            <TableHeader className="bg-muted/40">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className={cn(headCell, "pl-5")}>When</TableHead>
+                <TableHead className={headCell}>Event</TableHead>
+                <TableHead className={headCell}>Outcome</TableHead>
+                <TableHead className={cn(headCell, "pr-5")}>Actor</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.id} className="h-14">
+                  <TableCell className="pl-5 font-mono text-xs">{when(row.at)}</TableCell>
+                  <TableCell className="whitespace-normal">
+                    <div>
+                      <span className="font-medium">{row.action}</span>{" "}
+                      <span className="font-mono">{row.bundle}</span>
+                    </div>
+                    {row.names.length > 0 && (
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {row.names.join(", ")}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <StatusPill tone={outcomeTone(row.outcome)}>
+                      <span className="font-mono">{row.outcome}</span>
+                    </StatusPill>
+                  </TableCell>
+                  <TableCell className="pr-5">
+                    <div>{row.actor}</div>
+                    {row.thread_id && (
+                      <div className="font-mono text-xs text-muted-foreground">{row.thread_id}</div>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        {audit.length > 0 && audit.length % AUDIT_PAGE_SIZE === 0 && (
+          <div className="flex justify-center border-t px-5 py-3">
+            <Button variant="outline" size="sm" onClick={() => void onOlder()}>
+              Load older entries
+            </Button>
+          </div>
+        )}
+      </Card>
+    </>
+  )
+}
+
+function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Promise<void> }) {
+  const counts = new Map<string, number>()
+  for (const s of data.bundles.flatMap((b) => b.secrets)) {
+    counts.set(s.key_id, (counts.get(s.key_id) ?? 0) + 1)
+  }
+  const stale = [...counts].filter(([id]) => id !== data.keyId).reduce((n, [, c]) => n + c, 0)
+  return (
+    <>
+      <PageHeader
+        title="Master key"
+        description="Secrets are encrypted with AES-256-GCM under the Worker's master key."
+      />
+      <Card className="gap-0 py-0">
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div className="flex items-center gap-3">
+            <IconTile icon={KeyRound} />
+            <div>
+              <div className="font-medium">Encryption keys in use</div>
+              <div className="text-muted-foreground">
+                {stale === 0
+                  ? "Every secret uses the current key."
+                  : `${stale} ${stale === 1 ? "secret uses" : "secrets use"} an older key.`}
+              </div>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={stale === 0}
+            onClick={() => void onReencrypt()}
+          >
+            <RefreshCw data-icon="inline-start" />
+            Re-encrypt with the current key
+          </Button>
+        </div>
+        <Table>
+          <TableHeader className="border-t bg-muted/40">
+            <TableRow className="hover:bg-transparent">
+              <TableHead className={cn(headCell, "pl-5")}>Key id</TableHead>
+              <TableHead className={headCell}>Status</TableHead>
+              <TableHead className={cn(headCell, "pr-5 text-right")}>Secrets</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {[
+              [data.keyId, counts.get(data.keyId) ?? 0] as const,
+              ...[...counts].filter(([id]) => id !== data.keyId),
+            ].map(([id, count]) => (
+              <TableRow key={id} className="h-12">
+                <TableCell className="pl-5 font-mono">{id}</TableCell>
+                <TableCell>
+                  {id === data.keyId ? (
+                    <StatusPill tone="success">Current key</StatusPill>
+                  ) : (
+                    <StatusPill tone="warning">Older key</StatusPill>
+                  )}
+                </TableCell>
+                <TableCell className="pr-5 text-right font-mono tabular-nums">{count}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <div className="flex items-start gap-2 border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Keep every retired key, by id, for 90 days: backups made before re-encrypting still need
+            it.
+          </span>
+        </div>
+      </Card>
+    </>
+  )
+}
+
+function SetSecretDialog({
+  bundles,
+  bundle,
+  onClose,
+  onSave,
+}: {
+  bundles: Array<string>
+  bundle: string | undefined
+  onClose: () => void
+  onSave: (bundle: string, name: string, value: string) => Promise<void>
+}) {
+  const [target, setTarget] = useState("")
   const [name, setName] = useState("")
   const [value, setValue] = useState("")
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (bundle !== undefined) {
+      setTarget(bundle)
+      setName("")
+      setValue("")
+    }
+  }, [bundle])
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    await onSet(name, value)
+    setSaving(true)
+    await onSave(target, name, value)
+    setSaving(false)
     setValue("")
+    onClose()
   }
+
   return (
-    <form onSubmit={(event) => void submit(event)} style={styles.form}>
-      <input
-        aria-label="Secret name"
-        placeholder="NAME"
-        pattern="[A-Z_][A-Z0-9_]*"
-        required
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-      />
-      <input
-        aria-label="Secret value"
-        placeholder="value"
-        type="password"
-        autoComplete="off"
-        required
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
-      <button type="submit">Set secret</button>
-    </form>
+    <Dialog open={bundle !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form onSubmit={(event) => void submit(event)} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Set a secret</DialogTitle>
+            <DialogDescription>
+              Saving an existing name stores a new version. The value is encrypted at once and never
+              shown again.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            <Label htmlFor="secret-bundle">Bundle</Label>
+            <Select value={target} onValueChange={setTarget}>
+              <SelectTrigger id="secret-bundle" className="w-full font-mono">
+                <SelectValue placeholder="Choose a bundle" />
+              </SelectTrigger>
+              <SelectContent>
+                {bundles.map((b) => (
+                  <SelectItem key={b} value={b} className="font-mono">
+                    {b}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="secret-name">Name</Label>
+            <Input
+              id="secret-name"
+              aria-label="Secret name"
+              placeholder="EMDASH_TOKEN"
+              pattern="[A-Z_][A-Z0-9_]*"
+              title="Uppercase letters, digits and underscores, as an environment variable"
+              required
+              className="font-mono"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="secret-value">Value</Label>
+            <Input
+              id="secret-value"
+              aria-label="Secret value"
+              type="password"
+              autoComplete="off"
+              required
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={saving || !target}>
+              Save secret
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
-
-const styles = {
-  main: { fontFamily: "system-ui, sans-serif", maxWidth: 960, margin: "0 auto", padding: 24 },
-  header: { display: "flex", justifyContent: "space-between", alignItems: "baseline" },
-  muted: { color: "#666", fontSize: 13 },
-  warn: { color: "#a15c00", fontSize: 13, fontWeight: "normal" },
-  message: { background: "#eef6ff", border: "1px solid #b6d4fe", padding: "8px 12px" },
-  card: { border: "1px solid #ddd", borderRadius: 6, padding: 16, marginBottom: 16 },
-  table: { borderCollapse: "collapse", width: "100%", fontSize: 14 },
-  th: { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" },
-  td: { borderBottom: "1px solid #eee", padding: "4px 8px", verticalAlign: "top" },
-  form: { display: "flex", gap: 8, marginTop: 12 },
-} as const
