@@ -75,5 +75,6 @@ export const decrypt = Effect.fnUntraced(function* (ref: SecretRef, encrypted: E
       ),
     catch: () => failed,
   })
-  return new TextDecoder().decode(plaintext)
+  // ignoreBOM keeps a leading U+FEFF, so the value round-trips exactly.
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(plaintext)
 })

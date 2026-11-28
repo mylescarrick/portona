@@ -19,7 +19,11 @@ export default defineConfig({
       PORTONA_POLICIES: bindings.json({
         "example/dev": {
           issuer: "amp",
-          claims: { user_id: "user_example", project_id: "project-example" },
+          claims: {
+            user_id: "user_example",
+            project_id: "project-example",
+            token_use: "exchanged",
+          },
         },
       } satisfies Policies),
     },

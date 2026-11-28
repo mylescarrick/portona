@@ -10,15 +10,15 @@ export const BundleName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/),
 )
 
-// A bundle for Amp workload tokens. Every listed claim must match exactly.
-// user_id and project_id are required, so a policy can never admit every Amp
-// user or every project.
+// A bundle for Amp workload tokens. Every claim must match exactly. user_id
+// and project_id are required, so a policy can never admit every Amp user or
+// every project, and token_use must be "exchanged".
 export const AmpPolicy = Schema.Struct({
   issuer: Schema.Literal("amp"),
   claims: Schema.Struct({
     user_id: Schema.NonEmptyString,
     project_id: Schema.NonEmptyString,
-    token_use: Schema.optional(Schema.NonEmptyString),
+    token_use: Schema.Literal("exchanged"),
   }),
 })
 export type AmpPolicy = typeof AmpPolicy.Type

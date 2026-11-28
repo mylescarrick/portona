@@ -1,4 +1,4 @@
-import { Clock, Context, Effect } from "effect"
+import { Clock, Context, Effect, Schema } from "effect"
 import { encrypt, type Encrypted, type SecretRef } from "./crypto"
 import { Refused } from "./refusal"
 
@@ -18,11 +18,18 @@ export type SecretRow = SecretRef & Encrypted
 
 const now = Effect.map(Clock.currentTimeMillis, (ms) => new Date(ms).toISOString())
 
-const auditStatement = (db: D1Database, at: string, entry: AuditEntry) =>
+// With onlyIfChanged, the row is written only if the statement before it in
+// the same batch changed a row.
+const auditStatement = (
+  db: D1Database,
+  at: string,
+  entry: AuditEntry,
+  { onlyIfChanged = false } = {},
+) =>
   db
     .prepare(
       `insert into audit (at, actor, thread_id, action, bundle, names, outcome, jti)
-       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+       select ?, ?, ?, ?, ?, ?, ?, ?${onlyIfChanged ? " where changes() > 0" : ""}`,
     )
     .bind(
       at,
@@ -59,6 +66,15 @@ export const claimJti = Effect.fnUntraced(function* (jti: string, expiresAt: num
   )
 })
 
+// Forgets jtis whose tokens can no longer be accepted. Run by the daily cron.
+export const deleteExpiredJtis = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+  yield* Effect.promise(() =>
+    db.prepare("delete from used_jti where expires_at < ?").bind(now).run(),
+  )
+})
+
 export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
   const db = yield* Db
   const { results } = yield* Effect.promise(() =>
@@ -83,8 +99,15 @@ export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
   }))
 })
 
+export class WriteConflict extends Schema.TaggedError<WriteConflict>()("WriteConflict", {
+  bundle: Schema.String,
+  name: Schema.String,
+}) {}
+
 // Encrypts and stores a value as the next version of its secret. The write
-// and its audit row commit together.
+// only applies if the version is still the one read, and its audit row is
+// written in the same transaction only if it applied; a lost race retries
+// with the new version.
 export const setSecret = Effect.fnUntraced(function* (input: {
   readonly bundle: string
   readonly name: string
@@ -92,46 +115,59 @@ export const setSecret = Effect.fnUntraced(function* (input: {
   readonly actor: string
 }) {
   const db = yield* Db
-  const current = yield* Effect.promise(() =>
-    db
-      .prepare("select version from secrets where bundle = ? and name = ?")
-      .bind(input.bundle, input.name)
-      .first<{ version: number }>(),
-  )
-  const version = (current?.version ?? 0) + 1
-  const encrypted = yield* encrypt({ bundle: input.bundle, name: input.name, version }, input.value)
-  const at = yield* now
-  yield* Effect.promise(() =>
-    db.batch([
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = yield* Effect.promise(() =>
       db
-        .prepare(
-          `insert into secrets (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by)
+        .prepare("select version from secrets where bundle = ? and name = ?")
+        .bind(input.bundle, input.name)
+        .first<{ version: number }>(),
+    )
+    const version = (current?.version ?? 0) + 1
+    const encrypted = yield* encrypt(
+      { bundle: input.bundle, name: input.name, version },
+      input.value,
+    )
+    const at = yield* now
+    const [write] = yield* Effect.promise(() =>
+      db.batch([
+        db
+          .prepare(
+            `insert into secrets (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by)
              values (?, ?, ?, ?, ?, ?, ?, ?)
              on conflict (bundle, name) do update set
                version = excluded.version, key_id = excluded.key_id, iv = excluded.iv,
                ciphertext = excluded.ciphertext, updated_at = excluded.updated_at,
-               updated_by = excluded.updated_by`,
-        )
-        .bind(
-          input.bundle,
-          input.name,
-          version,
-          encrypted.key_id,
-          encrypted.iv,
-          encrypted.ciphertext,
+               updated_by = excluded.updated_by
+             where secrets.version = ?`,
+          )
+          .bind(
+            input.bundle,
+            input.name,
+            version,
+            encrypted.key_id,
+            encrypted.iv,
+            encrypted.ciphertext,
+            at,
+            input.actor,
+            current?.version ?? null,
+          ),
+        auditStatement(
+          db,
           at,
-          input.actor,
+          {
+            actor: input.actor,
+            action: "set",
+            bundle: input.bundle,
+            names: [input.name],
+            outcome: "ok",
+          },
+          { onlyIfChanged: true },
         ),
-      auditStatement(db, at, {
-        actor: input.actor,
-        action: "set",
-        bundle: input.bundle,
-        names: [input.name],
-        outcome: "ok",
-      }),
-    ]),
-  )
-  return { version }
+      ]),
+    )
+    if (write.meta.changes === 1) return { version }
+  }
+  return yield* new WriteConflict({ bundle: input.bundle, name: input.name })
 })
 
 export const deleteSecret = Effect.fnUntraced(function* (input: {

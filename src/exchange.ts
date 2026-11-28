@@ -1,9 +1,9 @@
 import { Effect } from "effect"
 import { decrypt, type DecryptFailed } from "./crypto"
 import { mismatchedClaim, Policies, policyFor } from "./policies"
-import { outcomeOf, Refused } from "./refusal"
+import { outcomeOf, Refused, type JwksUnavailable } from "./refusal"
 import { claimJti, loadBundle, writeAudit } from "./store"
-import { verifyToken, type AmpClaims } from "./token"
+import { CLOCK_SKEW_SECONDS, verifyToken, type AmpClaims } from "./token"
 
 type ExchangeInput = {
   readonly token: string
@@ -33,7 +33,8 @@ const audit = (
   })
 
 const auditFailure =
-  (input: ExchangeInput, claims?: AmpClaims) => (error: Refused | DecryptFailed) =>
+  (input: ExchangeInput, claims?: AmpClaims) =>
+  (error: Refused | DecryptFailed | JwksUnavailable) =>
     audit(input, claims, error._tag === "Refused" ? outcomeOf(error) : `error:${error._tag}`)
 
 // Trades a workload token for a bundle's secrets. Every attempt writes one
@@ -48,8 +49,9 @@ export const exchange = Effect.fn("exchange")(function* (input: ExchangeInput) {
 })
 
 const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: AmpClaims) {
-  // Every verified token is single-use, whether or not its policy matches.
-  yield* claimJti(claims.jti, claims.exp)
+  // Every verified token is single-use, whether or not its policy matches. The
+  // jti is kept for as long as verification would still accept the token.
+  yield* claimJti(claims.jti, claims.exp + CLOCK_SKEW_SECONDS)
 
   const policy = policyFor(yield* Policies, input.bundle)
   if (!policy) return yield* new Refused({ reason: "unknown_bundle" })

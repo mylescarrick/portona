@@ -27,12 +27,23 @@ effect(
 )
 
 effect(
-  "a value is capped at 16 KB",
+  "a value round-trips exactly, including a leading BOM and non-ASCII text",
   () =>
     Effect.gen(function* () {
-      yield* encrypt(ref, "x".repeat(MAX_VALUE_BYTES))
-      const error = yield* Effect.flip(encrypt(ref, "x".repeat(MAX_VALUE_BYTES + 1)))
-      expect(error).toMatchObject({ _tag: "ValueTooLarge", bytes: MAX_VALUE_BYTES + 1 })
+      const value = "\uFEFFpässwörd 🔑"
+      expect(yield* decrypt(ref, yield* encrypt(ref, value))).toBe(value)
+    }),
+  keys(newKey),
+)
+
+effect(
+  "a value is capped at 16 KB of UTF-8, not 16K characters",
+  () =>
+    Effect.gen(function* () {
+      // "é" is two bytes in UTF-8.
+      yield* encrypt(ref, "é".repeat(MAX_VALUE_BYTES / 2))
+      const error = yield* Effect.flip(encrypt(ref, "é".repeat(MAX_VALUE_BYTES / 2 + 1)))
+      expect(error).toMatchObject({ _tag: "ValueTooLarge", bytes: MAX_VALUE_BYTES + 2 })
     }),
   keys(newKey),
 )

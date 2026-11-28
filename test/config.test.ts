@@ -37,6 +37,17 @@ effect(
 )
 
 effect(
+  "a policy must require token_use to be exchanged",
+  () =>
+    Effect.gen(function* () {
+      const { token_use: _, ...withoutTokenUse } = claims
+      yield* rejects({ "acme/sync": { issuer: "amp", claims: withoutTokenUse } })
+      yield* rejects({ "acme/sync": { issuer: "amp", claims: { ...claims, token_use: "id" } } })
+    }),
+  Layer.empty,
+)
+
+effect(
   "bundle names are namespaced by owner",
   () => rejects({ sync: TEST_POLICIES["acme/sync"] }),
   Layer.empty,

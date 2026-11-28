@@ -1,10 +1,12 @@
 import { describe, expect } from "bun:test"
+import { decodeJwt } from "jose"
 import { Clock, Duration, Effect, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { exchange } from "../src/exchange"
 import type { RefusalReason } from "../src/refusal"
-import { Db, setSecret } from "../src/store"
+import { Db, deleteExpiredJtis, setSecret } from "../src/store"
+import { Jwks } from "../src/token"
 import { effect } from "./effect"
 import { Policies } from "../src/policies"
 import { AUDIENCE, sign, signHs256, TEST_POLICIES, TestJwks, unsigned, validClaims } from "./issuer"
@@ -256,6 +258,55 @@ describe("exchange refuses", () => {
     layer,
   )
 })
+
+describe("replay protection", () => {
+  effect(
+    "keeps a used jti through the clock skew, even across the daily cleanup",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
+        // Past exp but inside the skew: the token would still verify.
+        yield* TestClock.adjust(Duration.seconds(60 + 30))
+        yield* deleteExpiredJtis()
+        yield* expectRefused(token, "replayed_jti")
+        // Once no clock could accept the token, its jti can go.
+        yield* TestClock.adjust(Duration.seconds(60))
+        yield* deleteExpiredJtis()
+        const { jti } = decodeJwt(token)
+        const row = yield* Effect.promise(() =>
+          db.prepare("select 1 from used_jti where jti = ?").bind(jti).first(),
+        )
+        expect(row).toBeNull()
+      }),
+    layer,
+  )
+
+  effect(
+    "lets exactly one of two concurrent uses of a token through",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        const attempt = Effect.exit(exchange({ token, bundle: "acme/sync", audience: AUDIENCE }))
+        const results = yield* Effect.all([attempt, attempt], { concurrency: 2 })
+        expect(results.map((r) => r._tag).sort()).toEqual(["Failure", "Success"])
+      }),
+    layer,
+  )
+})
+
+effect(
+  "an unreachable JWKS is recorded as the broker's error, not a refused token",
+  () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+      ).pipe(Effect.provideService(Jwks, () => Promise.reject(new TypeError("fetch failed"))))
+      expect(error._tag).toBe("JwksUnavailable")
+      expect(yield* lastAudit()).toMatchObject({ outcome: "error:JwksUnavailable", names: "[]" })
+    }),
+  layer,
+)
 
 effect(
   "a ciphertext copied into another row fails to decrypt",

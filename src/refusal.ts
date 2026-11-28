@@ -10,6 +10,7 @@ export const RefusalReason = Schema.Literals([
   "wrong_iss",
   "wrong_aud",
   "missing_claim",
+  "invalid_claim",
   "expired",
   "not_yet_valid",
   "lifetime_too_long",
@@ -26,3 +27,9 @@ export class Refused extends Schema.TaggedError<Refused>()("Refused", {
 
 export const outcomeOf = (refused: Refused) =>
   refused.detail ? `${refused.reason}:${refused.detail}` : refused.reason
+
+// The issuer's keys could not be fetched or read. Not a refusal of the token:
+// the exchange fails as the broker's own error.
+export class JwksUnavailable extends Schema.TaggedError<JwksUnavailable>()("JwksUnavailable", {
+  message: Schema.String,
+}) {}

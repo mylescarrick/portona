@@ -1,10 +1,12 @@
 import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
-import { Refused } from "./refusal"
+import { JwksUnavailable, Refused } from "./refusal"
 
 export const AMP_ISSUER = "https://ampcode.com/api/workload-identity"
 const AMP_JWKS_URL = "https://ampcode.com/api/workload-identity/jwks.json"
-const CLOCK_SKEW_SECONDS = 60
+// Tokens stay acceptable this long after `exp`, so a used jti must be kept
+// at least this long after `exp` too.
+export const CLOCK_SKEW_SECONDS = 60
 const MAX_LIFETIME_SECONDS = 60 * 60
 
 // Verified claims of an Amp workload identity token.
@@ -53,14 +55,28 @@ export const verifyToken = Effect.fnUntraced(function* (token: string, audience:
   return claims
 })
 
-const refusalFor = (error: unknown): Refused => {
+// Maps a verification failure to the refusal it means. Failures to fetch or
+// read the issuer's keys are not refusals of the token: they are the broker's
+// own outage, and are recorded as such.
+const refusalFor = (error: unknown): Refused | JwksUnavailable => {
+  if (
+    !(error instanceof errors.JOSEError) ||
+    error instanceof errors.JWKSTimeout ||
+    error instanceof errors.JWKSInvalid
+  ) {
+    return new JwksUnavailable({ message: String(error) })
+  }
   if (error instanceof errors.JWTExpired) return new Refused({ reason: "expired" })
   if (error instanceof errors.JWTClaimValidationFailed) {
     if (error.claim === "iss") return new Refused({ reason: "wrong_iss" })
     if (error.claim === "aud") return new Refused({ reason: "wrong_aud" })
-    if (error.reason === "missing")
+    if (error.reason === "missing") {
       return new Refused({ reason: "missing_claim", detail: error.claim })
-    return new Refused({ reason: "not_yet_valid", detail: error.claim })
+    }
+    if (error.reason === "check_failed" && (error.claim === "iat" || error.claim === "nbf")) {
+      return new Refused({ reason: "not_yet_valid", detail: error.claim })
+    }
+    return new Refused({ reason: "invalid_claim", detail: error.claim })
   }
   if (error instanceof errors.JOSEAlgNotAllowed || error instanceof errors.JOSENotSupported) {
     return new Refused({ reason: "alg_not_allowed" })
