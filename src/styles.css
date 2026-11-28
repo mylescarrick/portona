@@ -64,8 +64,8 @@
   --card-foreground: #221f1a;
   --popover: #fefefd;
   --popover-foreground: #221f1a;
-  --primary: #221f1a;
-  --primary-foreground: #f7f6f3;
+  --primary: #cc461a;
+  --primary-foreground: #ffffff;
   --secondary: #f1f0ec;
   --secondary-foreground: #221f1a;
   --muted: #f1f0ec;
@@ -104,8 +104,8 @@
   --card-foreground: #f2f1ee;
   --popover: #221f1a;
   --popover-foreground: #f2f1ee;
-  --primary: #f2f1ee;
-  --primary-foreground: #221f1a;
+  --primary: #e0663a;
+  --primary-foreground: #1c1a17;
   --secondary: #2c2924;
   --secondary-foreground: #f2f1ee;
   --muted: #2c2924;

@@ -17,11 +17,11 @@ description: "Portona's visual design language: a calm, neutral, dense dashboard
 
 ## Palette
 
-Rams/Braun colours, defined as tokens in `src/styles.css`: charcoal `#221f1a` for text and the primary button, Braun orange `#cc461a` as `brand` and `warning`, and signal red `#c02820` as `destructive`. The greys come from the same family but are lifted and desaturated (`background #fcfbf9`, `muted #f1f0ec`, `border #e3e1dc`, `muted-foreground #67655f`), so surfaces read off-white, not beige. Keep it that way: when adding a grey, stay close to neutral rather than reaching for the warmer originals (`#f2efe9`, `#e9e5dc`). `success` (`#3d7a4f`) and `info` (`#36679a`) are muted to sit beside them.
+Rams/Braun colours, defined as tokens in `src/styles.css`: charcoal `#221f1a` for text, Braun orange `#cc461a` as `primary` (the one main button per view, as in outlearn), `brand` and `warning`, and signal red `#c02820` as `destructive`. The greys come from the same family but are lifted and desaturated (`background #fcfbf9`, `muted #f1f0ec`, `border #e3e1dc`, `muted-foreground #67655f`), so surfaces read off-white, not beige. Keep it that way: when adding a grey, stay close to neutral rather than reaching for the warmer originals (`#f2efe9`, `#e9e5dc`). `success` (`#3d7a4f`) and `info` (`#36679a`) are muted to sit beside them.
 
 ## Principles
 
-- **Neutral first, colour means something.** Surfaces, text and controls are greys, off-white and charcoal. Colour appears only as a signal: `success` for ok and good trends, `warning` for attention, `destructive` for failures and deletion, `info` for progress. The one exception is the `bg-brand` logo tile in the sidebar. Never use colour for decoration.
+- **Neutral first, colour means something.** Surfaces, text and controls are greys, off-white and charcoal. Colour appears only as a signal: `success` for ok and good trends, `warning` for attention, `destructive` for failures and deletion, `info` for progress. The exceptions are the primary button and the `bg-brand` logo tile in the sidebar. Never use colour for decoration.
 - **Quiet type.** Body text is `text-sm`. Titles are `font-medium`, never bold: page title `text-xl font-medium`, card titles `text-sm font-medium`. Secondary lines are `text-sm text-muted-foreground` directly under the line they describe.
 - **Mono for machine values.** Secret names, key ids, versions, durations, timestamps, thread ids and table column headers use `font-mono`. Numbers that line up use `tabular-nums`.
 - **Light borders, almost no shadow.** Cards are white with a 1px `border` and `rounded-xl`. Only buttons, segmented-control thumbs and floating layers (dialogs, menus, tooltips) get `shadow-xs` or more.
@@ -45,7 +45,7 @@ Rams/Braun colours, defined as tokens in `src/styles.css`: charcoal `#221f1a` fo
 - **Segmented control:** shadcn `Tabs` with `TabsList`. The track is `bg-muted`, and the active thumb is white with `shadow-xs`. Use it for filters and ranges with two to five options.
 - **Progress bar:** `h-1.5 rounded-full bg-muted` track with an `bg-info` fill, or `bg-warning` above about 85%.
 - **Charts:** grey bars (`bg-muted-foreground/20`), with the highlighted bar `bg-foreground`. Tooltips are `bg-foreground text-background` with mono text. Axis labels are mono and muted.
-- **Buttons:** one primary (`default`, near-black) per view, for the main create action. Everything else is `outline`, or `ghost` for icon-only actions in dense rows. Destructive actions confirm through `AlertDialog`, never `window.confirm`.
+- **Buttons:** one primary (`default`, Braun orange) per view, for the main create action. Everything else is `outline`, or `ghost` for icon-only actions in dense rows. Destructive actions confirm through `AlertDialog`, never `window.confirm`.
 - **Empty states:** a single muted sentence inside the card, plus the action that fills it.
 
 ## Check your work
