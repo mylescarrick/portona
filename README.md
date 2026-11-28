@@ -10,7 +10,12 @@ Status: early prototype. The first issuer is Amp (`amp orb id-token`).
 
 ## Development
 
-Requires Bun (the version pinned in `package.json`).
+Requires Bun (the version pinned in `package.json`). For `bun run dev`, put a local master key in
+`.dev.vars`:
+
+```sh
+echo "BROKER_MASTER_KEY=$(openssl rand -base64 32)" > .dev.vars
+```
 
 ```sh
 bun install
@@ -31,7 +36,8 @@ access policies and Cloudflare settings. A deployment repository needs:
 
 - `package.json` depending on a Portona release tarball, such as
   `https://github.com/mylescarrick/portona/releases/download/v0.1.0/portona-0.1.0.tgz`
-- `cloudflare.config.ts` with the Worker's name, `DB` (D1), `BACKUPS` (R2), `BROKER_AUDIENCE`, and
+- `cloudflare.config.ts` with the Worker's name, `DB` (D1), `BACKUPS` (R2), `BROKER_AUDIENCE`,
+  `BROKER_MASTER_KEY: bindings.secret()`, `EXCHANGE_RATE_LIMIT: bindings.rateLimit(...)`, and
   `PORTONA_POLICIES: bindings.json(policies)`
 - `policies.ts`, typed with `import type { Policies } from "portona/config"`
 
@@ -43,6 +49,17 @@ bunx cf deploy --prebuilt
 ```
 
 Releases are built by CI when a `v*` tag is pushed.
+
+## Using a bundle
+
+In an Amp orb, `broker-run` mints a 60-second token, fetches the bundle and runs a command with its
+secrets in the environment. It needs `BROKER_URL` and `BROKER_AUDIENCE`, which are not secret.
+
+```sh
+bunx broker-run --bundle outlearn/sync -- bun run ./scripts/sync.ts
+```
+
+`client/broker-run.ts` has no dependencies beyond Bun, so it can also be copied into a repository.
 
 ## License
 

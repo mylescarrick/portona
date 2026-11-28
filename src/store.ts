@@ -75,6 +75,18 @@ export const deleteExpiredJtis = Effect.fnUntraced(function* () {
   )
 })
 
+// Audit rows are kept this long, which bounds what a flood of refused
+// requests can store.
+export const AUDIT_RETENTION_DAYS = 90
+
+export const deleteOldAudit = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const cutoff = new Date((yield* Clock.currentTimeMillis) - AUDIT_RETENTION_DAYS * 86_400_000)
+  yield* Effect.promise(() =>
+    db.prepare("delete from audit where at < ?").bind(cutoff.toISOString()).run(),
+  )
+})
+
 export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
   const db = yield* Db
   const { results } = yield* Effect.promise(() =>

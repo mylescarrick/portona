@@ -23,11 +23,15 @@ export async function startMiniflare() {
   afterAll(() => mf.dispose())
 
   const db = await mf.getD1Database("DB")
+  await applyMigrations(db)
+  return { mf, db, backups: await mf.getR2Bucket("BACKUPS") }
+}
+
+export async function applyMigrations(db: D1Database) {
   const files = [...new Glob("migrations/*.sql").scanSync()].sort()
   for (const file of files) {
     const sql = (await Bun.file(file).text()).replace(/--.*$/gm, "")
     const statements = sql.split(";").filter((s) => s.trim())
     await db.batch(statements.map((s) => db.prepare(s)))
   }
-  return { mf, db, backups: await mf.getR2Bucket("BACKUPS") }
 }

@@ -16,6 +16,13 @@ export default defineConfig({
       DB: bindings.d1({ name: "portona" }),
       BACKUPS: bindings.r2({ name: "portona-backups" }),
       BROKER_AUDIENCE: bindings.text("urn:portona:dev"),
+      // 32 random bytes, base64. Locally, set it in .dev.vars.
+      BROKER_MASTER_KEY: bindings.secret(),
+      // Per client IP. The namespace is an account-unique integer.
+      EXCHANGE_RATE_LIMIT: bindings.rateLimit({
+        namespace: "1001",
+        simple: { limit: 30, period: 60 },
+      }),
       PORTONA_POLICIES: bindings.json({
         "example/dev": {
           issuer: "amp",

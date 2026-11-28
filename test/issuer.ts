@@ -9,7 +9,7 @@ export const AUDIENCE = "urn:portona:test"
 
 const issuerKey = await generateKeyPair("RS256")
 const otherKey = await generateKeyPair("RS256")
-const jwk = { ...(await exportJWK(issuerKey.publicKey)), kid: "issuer", alg: "RS256" }
+export const jwk = { ...(await exportJWK(issuerKey.publicKey)), kid: "issuer", alg: "RS256" }
 
 export const TestJwks = Layer.succeed(Jwks, createLocalJWKSet({ keys: [jwk] }))
 

@@ -1,5 +1,6 @@
 *.local
 .cloudflare
+.dev.vars
 .output
 .tanstack
 .wrangler

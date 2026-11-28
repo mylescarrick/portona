@@ -21,10 +21,20 @@ and admin pages; Effect holds the domain logic.
   is where modes take effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 
+## HTTP
+
+- `src/http.ts` owns `/v1/exchange`: rate limit, bearer and body checks run before any D1 write;
+  every refusal returns the same 403, and broker failures return a 5xx without detail. The route
+  file only passes the request and `env` to it.
+- `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
+
 ## Tests
 
 - Use `bun:test` only. `@effect/vitest` does not run under `bun test`.
 - `test/miniflare.ts` starts a real workerd D1 and R2 with every migration applied.
+- `test/worker.test.ts` runs the built Worker in workerd (rebuilding it when `src` is newer) and
+  serves the test issuer's JWKS by intercepting the Worker's outbound fetch. Under Bun, Miniflare's
+  `dispatchFetch` ignores its own routing; fetch `await mf.ready` instead.
 
 ## Policies
 
