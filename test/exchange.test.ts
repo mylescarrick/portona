@@ -1,5 +1,5 @@
-import { describe, expect } from "bun:test"
-import { decodeJwt } from "jose"
+import { afterAll, describe, expect } from "bun:test"
+import { createRemoteJWKSet, decodeJwt } from "jose"
 import { Clock, Duration, Effect, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { importMasterKey, MasterKeys } from "../src/crypto"
@@ -43,13 +43,34 @@ const lastAudit = () =>
       .first<{ actor: string; outcome: string; names: string; jti: string | null }>(),
   )
 
-// Exchanges a token and expects a refusal for `reason`, recorded in the audit
-// log with no secret names.
+const auditCount = () =>
+  Effect.promise(
+    async () => (await db.prepare("select count(*) as n from audit").first<{ n: number }>())!.n,
+  )
+
+// Refusals of tokens whose signature never verified write no audit row:
+// anyone can send them.
+const UNSIGNED: ReadonlyArray<RefusalReason> = [
+  "malformed_token",
+  "alg_not_allowed",
+  "unknown_key",
+  "bad_signature",
+]
+
+// Exchanges a token and expects a refusal for `reason`. If the issuer signed
+// the token, the refusal is recorded in the audit log with no secret names;
+// otherwise nothing is written.
 const expectRefused = (token: string, reason: RefusalReason, outcome: string = reason) =>
   Effect.gen(function* () {
+    const before = yield* auditCount()
     const error = yield* Effect.flip(exchange({ token, bundle: "acme/sync", audience: AUDIENCE }))
     expect(error).toMatchObject({ _tag: "Refused", reason })
-    expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
+    if (UNSIGNED.includes(reason)) {
+      expect(yield* auditCount()).toBe(before)
+    } else {
+      expect(yield* auditCount()).toBe(before + 1)
+      expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
+    }
   })
 
 const mint = (overrides: Record<string, unknown> = {}) =>
@@ -295,18 +316,28 @@ describe("replay protection", () => {
   )
 })
 
-effect(
-  "an unreachable JWKS is recorded as the broker's error, not a refused token",
-  () =>
-    Effect.gen(function* () {
-      const error = yield* Effect.flip(
-        exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
-      ).pipe(Effect.provideService(Jwks, () => Promise.reject(new TypeError("fetch failed"))))
-      expect(error._tag).toBe("JwksUnavailable")
-      expect(yield* lastAudit()).toMatchObject({ outcome: "error:JwksUnavailable", names: "[]" })
-    }),
-  layer,
-)
+// A JWKS URL that answers with an error, as Amp's would during an outage.
+const failingJwks = Bun.serve({ port: 0, fetch: () => new Response("down", { status: 500 }) })
+afterAll(() => failingJwks.stop())
+
+for (const [name, getKey] of [
+  ["unreachable", () => Promise.reject(new TypeError("fetch failed"))],
+  ["answering HTTP 500", createRemoteJWKSet(new URL(`http://localhost:${failingJwks.port}/jwks`))],
+] as const) {
+  effect(
+    `a JWKS ${name} is the broker's error, not a refused token, and writes no audit row`,
+    () =>
+      Effect.gen(function* () {
+        const before = yield* auditCount()
+        const error = yield* Effect.flip(
+          exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+        ).pipe(Effect.provideService(Jwks, getKey))
+        expect(error._tag).toBe("JwksUnavailable")
+        expect(yield* auditCount()).toBe(before)
+      }),
+    layer,
+  )
+}
 
 effect(
   "a ciphertext copied into another row fails to decrypt",

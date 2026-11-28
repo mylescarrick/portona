@@ -8,8 +8,8 @@
 // the same bundle and name; rows the backup does not hold are left alone. The
 // rows stay encrypted: the Worker needs the master keys whose ids they carry.
 //
-// Restoring also forgets which tokens were already used, so keep exchanges
-// closed for an hour and a minute after restoring (see README).
+// Turn on maintenance first, and follow "Recovering" in the README: restoring
+// into a fresh database loses the record of used tokens.
 import { Effect } from "effect"
 import { restoreBatch, decodeBackup } from "../src/backup"
 

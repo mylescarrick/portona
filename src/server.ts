@@ -1,24 +1,31 @@
 import handler from "@tanstack/react-start/server-entry"
 import { env } from "cloudflare:workers"
 import { Cause, Effect, Exit, Layer } from "effect"
-import { handleAdmin, isAdminPath } from "./admin"
+import { handleAdmin } from "./admin"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
 import { masterKeysFor } from "./http"
 import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
 
+// Paths anyone may reach. Every other path, /admin included, goes through
+// handleAdmin, which checks the Access token first, so no spelling of a path
+// can reach the admin page without it.
+const PUBLIC_PATHS: ReadonlySet<string> = new Set(["/", "/healthz", "/v1/exchange"])
+
 // The Worker entry: TanStack Start serves HTTP, and the daily cron runs here.
-// /v1/exchange is src/routes/v1/exchange.ts; everything under /admin goes
-// through handleAdmin, which checks the Access token first.
+// /v1/exchange is src/routes/v1/exchange.ts.
 export default {
   fetch(request) {
     const { pathname } = new URL(request.url)
-    // Server functions would be RPC endpoints outside /admin. Portona has
-    // none, so none may be served.
-    if (/^\/+_serverFn/i.test(pathname)) return new Response("Not found", { status: 404 })
-    if (isAdminPath(pathname)) {
-      return Effect.runPromise(handleAdmin(request, env, async () => handler.fetch(request)))
+    // The router decodes paths and may treat empty segments differently from
+    // the checks below. Portona's routes need neither, so refuse both.
+    if (pathname.includes("%") || pathname.includes("//")) {
+      return new Response("Bad request", { status: 400 })
     }
-    return handler.fetch(request)
+    // Server functions would be RPC endpoints. Portona has none, so none may
+    // be served, even to an admin.
+    if (/^\/_serverFn/i.test(pathname)) return new Response("Not found", { status: 404 })
+    if (PUBLIC_PATHS.has(pathname)) return handler.fetch(request)
+    return Effect.runPromise(handleAdmin(request, env, async () => handler.fetch(request)))
   },
 
   // Daily. Each task runs even if another fails; any failure fails the run,

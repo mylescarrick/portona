@@ -6,6 +6,7 @@ import {
   AUDIT_RETENTION_DAYS,
   Db,
   deleteOldAudit,
+  deleteSecret,
   loadBundle,
   reencryptSecrets,
   setSecret,
@@ -97,51 +98,75 @@ effect(
       const again = yield* reencryptSecrets("admin").pipe(
         Effect.provide(withKeys({ current: newKey, previous: oldKey })),
       )
-      expect(again).toEqual({ reencrypted: 0 })
+      expect(again).toEqual({ reencrypted: 0, remaining: 0 })
     }),
   layer,
 )
+
+// Runs re-encryption over one row on the old key, with `race` landing after
+// re-encryption has read the row and before it writes, through a Worker
+// still on the old key, as happens while a rotation deploys. Returns the
+// result and the row afterwards.
+const reencryptRacing = (bundle: string, race: Effect.Effect<unknown, unknown, Db | MasterKeys>) =>
+  Effect.gen(function* () {
+    // Only this row is on the old key.
+    yield* reencryptSecrets("admin").pipe(
+      Effect.provide(withKeys({ current: newKey, previous: oldKey })),
+    )
+    yield* setSecret({ bundle, name: "B", value: "b-1", actor: "x" }).pipe(
+      Effect.provide(withKeys({ current: oldKey })),
+    )
+    let raced = false
+    const racing = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "batch") return Reflect.get(target, prop, receiver) as unknown
+        return async (statements: D1PreparedStatement[]) => {
+          if (!raced) {
+            raced = true
+            await Effect.runPromise(race.pipe(Effect.provide(withKeys({ current: oldKey }))))
+          }
+          return target.batch(statements)
+        }
+      },
+    })
+    const result = yield* reencryptSecrets("admin").pipe(
+      Effect.provide(withKeys({ current: newKey, previous: oldKey }, racing)),
+    )
+    expect(raced).toBe(true)
+    const after = yield* readValue(bundle, "B").pipe(
+      Effect.provide(withKeys({ current: newKey, previous: oldKey })),
+    )
+    return { result, after }
+  })
 
 effect(
   "an update racing re-encryption wins, and re-encryption leaves its row alone",
   () =>
     Effect.gen(function* () {
-      // Only this test's row is on the old key.
-      yield* reencryptSecrets("admin").pipe(
-        Effect.provide(withKeys({ current: newKey, previous: oldKey })),
+      const { result, after } = yield* reencryptRacing(
+        "acme/race2",
+        setSecret({ bundle: "acme/race2", name: "B", value: "b-2", actor: "y" }),
       )
-      yield* setSecret({ bundle: "acme/race2", name: "B", value: "b-1", actor: "x" }).pipe(
-        Effect.provide(withKeys({ current: oldKey })),
-      )
-      // An admin saves a new value after re-encryption has read the row and
-      // before it writes, through a Worker still on the old key, as happens
-      // while a rotation deploys.
-      let raced = false
-      const racing = new Proxy(db, {
-        get(target, prop, receiver) {
-          if (prop !== "batch") return Reflect.get(target, prop, receiver) as unknown
-          return async (statements: D1PreparedStatement[]) => {
-            if (!raced) {
-              raced = true
-              await Effect.runPromise(
-                setSecret({ bundle: "acme/race2", name: "B", value: "b-2", actor: "y" }).pipe(
-                  Effect.provide(withKeys({ current: oldKey })),
-                ),
-              )
-            }
-            return target.batch(statements)
-          }
-        },
-      })
-      const result = yield* reencryptSecrets("admin").pipe(
-        Effect.provide(withKeys({ current: newKey, previous: oldKey }, racing)),
-      )
-      expect(raced).toBe(true)
-      expect(result).toEqual({ reencrypted: 0 })
-      const after = yield* readValue("acme/race2", "B").pipe(
-        Effect.provide(withKeys({ current: newKey, previous: oldKey })),
-      )
+      expect(result).toEqual({ reencrypted: 0, remaining: 1 })
       expect(after).toEqual({ version: 2, key_id: oldKey.id, value: "b-2" })
+    }),
+  layer,
+)
+
+effect(
+  "a secret deleted and recreated during re-encryption keeps its new value",
+  () =>
+    Effect.gen(function* () {
+      // The recreated row has the same version and key id as the one read.
+      const { result, after } = yield* reencryptRacing(
+        "acme/race3",
+        Effect.andThen(
+          deleteSecret({ bundle: "acme/race3", name: "B", actor: "y" }),
+          setSecret({ bundle: "acme/race3", name: "B", value: "b-new", actor: "y" }),
+        ),
+      )
+      expect(result).toEqual({ reencrypted: 0, remaining: 1 })
+      expect(after).toEqual({ version: 1, key_id: oldKey.id, value: "b-new" })
     }),
   layer,
 )

@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose"
+import {
+  createLocalJWKSet,
+  createRemoteJWKSet,
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+  type JWTPayload,
+} from "jose"
 import { AccessJwks } from "../src/access"
-import { handleAdmin, isAdminPath } from "../src/admin"
+import { handleAdmin } from "../src/admin"
 import type { AdminConfig } from "../src/config"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
@@ -172,12 +179,21 @@ describe("admin access", () => {
     expect(await call({ path: "/admin/api/set", body, headers: { origin: "" } })).toEqual(forbidden)
   })
 
-  test("routes every spelling of /admin through the check", () => {
-    for (const path of ["/admin", "/admin/", "/ADMIN/api/bundles", "//admin", "/Admin/x"]) {
-      expect(isAdminPath(path)).toBe(true)
-    }
-    for (const path of ["/", "/administrator", "/v1/exchange", "/x/admin"]) {
-      expect(isAdminPath(path)).toBe(false)
+  test("an Access JWKS answering an error is a 503, not a refusal", async () => {
+    const down = Bun.serve({ port: 0, fetch: () => new Response("down", { status: 500 }) })
+    try {
+      const failing = Layer.succeed(AccessJwks, () =>
+        createRemoteJWKSet(new URL(`http://localhost:${down.port}/certs`)),
+      )
+      const request = new Request(`${ORIGIN}/admin/api/bundles`, {
+        headers: { "cf-access-jwt-assertion": await accessToken() },
+      })
+      const response = await Effect.runPromise(
+        handleAdmin(request, env, () => Promise.resolve(new Response("page")), failing),
+      )
+      expect(response.status).toBe(503)
+    } finally {
+      await down.stop()
     }
   })
 })
@@ -245,6 +261,22 @@ describe("admin API", () => {
     const before = (await audits())!.n
     expect((await del()).status).toBe(404)
     expect((await audits())!.n).toBe(before)
+  })
+
+  test("in maintenance, changes are refused and reading still works", async () => {
+    const maintenance = { ...env, PORTONA_MAINTENANCE: "on" } as unknown as Env
+    const body = { bundle: "acme/sync", name: "PAUSED", value: "v" }
+    expect(await call({ path: "/admin/api/set", body, env: maintenance })).toEqual({
+      status: 503,
+      text: '{"error":"maintenance"}',
+    })
+    expect(await secretRow("PAUSED")).toBeNull()
+    for (const path of ["/admin/api/delete", "/admin/api/reencrypt"]) {
+      expect((await call({ path, body, env: maintenance })).status).toBe(503)
+    }
+    const read = await call({ env: maintenance })
+    expect(read.status).toBe(200)
+    expect(JSON.parse(read.text)).toMatchObject({ maintenance: true })
   })
 
   test("unknown API paths are 404 after the access check", async () => {

@@ -2,14 +2,15 @@ import { Cause, Effect, Layer, Schema } from "effect"
 import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
 import { BundleName, decodeAdminConfig } from "./config"
 import { MasterKeys, MAX_VALUE_BYTES } from "./crypto"
-import { json, servicesFor } from "./http"
+import { inMaintenance, json, readCapped, servicesFor, type PortonaEnv } from "./http"
 import { Policies, policyFor } from "./policies"
 import { deleteSecret, listAudit, listSecrets, reencryptSecrets, setSecret } from "./store"
 
-// Everything under /admin. Cloudflare Access guards the path, and this handler
-// verifies Access's token itself before serving anything: the admin page, or
-// the JSON API under /admin/api that the page calls. There are no TanStack
-// server functions; src/server.ts refuses /_serverFn.
+// Every path that is not public (see src/server.ts), which includes /admin.
+// Cloudflare Access guards /admin, and this handler verifies Access's token
+// itself before serving anything: the admin page, or the JSON API under
+// /admin/api that the page calls. There are no TanStack server functions;
+// src/server.ts refuses /_serverFn.
 
 // Secrets become environment variables, so their names must be valid ones.
 export const SecretName = Schema.String.check(Schema.isPattern(/^[A-Z_][A-Z0-9_]{0,127}$/))
@@ -19,11 +20,7 @@ const DeleteRequest = Schema.Struct({ bundle: BundleName, name: SecretName })
 const MAX_BODY_BYTES = 8 * MAX_VALUE_BYTES
 const AUDIT_PAGE_SIZE = 50
 
-type AdminEnv = Env & { readonly PORTONA_ADMIN?: unknown }
-
-// Case-insensitive and tolerant of extra slashes, so no spelling of /admin
-// reaches the router without passing the Access check.
-export const isAdminPath = (pathname: string) => /^\/+admin(?:\/|$)/i.test(pathname)
+type AdminEnv = PortonaEnv & { readonly PORTONA_ADMIN?: unknown }
 
 class HttpError extends Schema.TaggedError<HttpError>()("HttpError", {
   status: Schema.Number,
@@ -32,12 +29,8 @@ class HttpError extends Schema.TaggedError<HttpError>()("HttpError", {
 
 const readBody = <S extends Schema.Top>(request: Request, schema: S) =>
   Effect.gen(function* () {
-    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
-      return yield* new HttpError({ status: 413, error: "too_large" })
-    }
-    const text = yield* Effect.promise(() => request.text())
-    if (text.length > MAX_BODY_BYTES)
-      return yield* new HttpError({ status: 413, error: "too_large" })
+    const text = yield* readCapped(request, MAX_BODY_BYTES)
+    if (text === undefined) return yield* new HttpError({ status: 413, error: "too_large" })
     return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(text).pipe(
       Effect.mapError(() => new HttpError({ status: 400, error: "bad_request" })),
     )
@@ -66,7 +59,10 @@ export const handleAdmin = (
     ) {
       return yield* new HttpError({ status: 403, error: "forbidden" })
     }
-    return yield* api(request, url, admin).pipe(Effect.provide(servicesFor(env)))
+    if (request.method !== "GET" && inMaintenance(env)) {
+      return yield* new HttpError({ status: 503, error: "maintenance" })
+    }
+    return yield* api(request, url, admin, env).pipe(Effect.provide(servicesFor(env)))
   }).pipe(
     Effect.provide(accessJwks),
     Effect.catchTags({
@@ -86,7 +82,7 @@ export const handleAdmin = (
     ),
   )
 
-const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: string) {
+const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: string, env: AdminEnv) {
   switch (`${request.method} ${url.pathname}`) {
     case "GET /admin/api/bundles": {
       const policies = yield* Policies
@@ -96,6 +92,7 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
       return json(200, {
         admin,
         keyId: current.id,
+        maintenance: inMaintenance(env),
         bundles: bundles.sort().map((bundle) => ({
           bundle,
           // false for rows left behind by a bundle no longer in the policies

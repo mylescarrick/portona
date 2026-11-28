@@ -96,8 +96,12 @@ afterAll(() => mf.dispose())
 
 const db = await mf.getD1Database("DB")
 await applyMigrations(db)
+// PATH is a name the client never asks for, so it must not reach the command.
 await Effect.runPromise(
-  setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }).pipe(
+  Effect.andThen(
+    setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }),
+    setSecret({ bundle: "acme/sync", name: "PATH", value: "/nowhere", actor: "seed" }),
+  ).pipe(
     Effect.provide(
       Layer.merge(
         Layer.succeed(Db, db),
@@ -116,31 +120,61 @@ const mintToken =
   async (audience: string) =>
     sign({ ...validClaims(Date.now()), aud: audience, ...overrides })
 
-// Exits 7 only if the secret reached the command's environment.
-const checkSecret = ["bun", "-e", "process.exit(process.env.EMDASH_TOKEN === 'emdash-1' ? 7 : 1)"]
-
-test("the client runs a command with the bundle's secrets and passes its exit code through", async () => {
-  const code = await run({
+// Exits 7 only if the requested secret reached the command's environment and
+// the unrequested PATH did not.
+const checkSecret = [
+  process.execPath,
+  "-e",
+  "process.exit(process.env.EMDASH_TOKEN === 'emdash-1' && process.env.PATH !== '/nowhere' ? 7 : 1)",
+]
+const client = (overrides: Partial<Parameters<typeof run>[0]> = {}) =>
+  run({
     url,
     audience: AUDIENCE,
     bundle: "acme/sync",
+    names: ["EMDASH_TOKEN"],
     command: checkSecret,
     mintToken: mintToken(),
+    ...overrides,
   })
-  expect(code).toBe(7)
+
+test("the client runs a command with the requested secrets only and passes its exit code through", async () => {
+  expect(await client()).toBe(7)
 })
 
-test("the client stops without running the command when Portona refuses", async () => {
-  const attempt = run({
-    url,
-    audience: AUDIENCE,
-    bundle: "acme/sync",
-    command: ["bun", "-e", "process.exit(9)"],
-    mintToken: mintToken({ project_id: "another-project" }),
-  })
-  await expect(attempt).rejects.toThrow(
-    new BrokerError("Portona refused acme/sync: HTTP 403 refused"),
+test("the client stops without running the command when Portona refuses, without echoing its reply", async () => {
+  await expect(client({ mintToken: mintToken({ project_id: "another-project" }) })).rejects.toThrow(
+    new BrokerError("Portona refused acme/sync: HTTP 403"),
   )
+})
+
+test("the client stops when the bundle lacks a requested name", async () => {
+  await expect(client({ names: ["EMDASH_TOKEN", "MISSING_TOKEN"] })).rejects.toThrow(
+    new BrokerError("acme/sync has no value for MISSING_TOKEN"),
+  )
+})
+
+test("the client refuses plain HTTP off loopback, and redirects, before sending a token", async () => {
+  let minted = 0
+  const counting = async (audience: string) => {
+    minted++
+    return mintToken()(audience)
+  }
+  await expect(client({ url: "http://portona.example", mintToken: counting })).rejects.toThrow(
+    new BrokerError("BROKER_URL must use https"),
+  )
+  expect(minted).toBe(0)
+  const redirector = Bun.serve({
+    port: 0,
+    fetch: () => Response.redirect(new URL("/v1/exchange", url).href, 307),
+  })
+  try {
+    await expect(client({ url: `http://localhost:${redirector.port}` })).rejects.toThrow(
+      new BrokerError(`could not reach Portona at http://localhost:${redirector.port}`),
+    )
+  } finally {
+    await redirector.stop()
+  }
 })
 
 test("the admin API answers only with an Access token, verified against the team's certs", async () => {
@@ -160,6 +194,27 @@ test("the admin page shell is served only through the Access check", async () =>
   })
   expect(page.status).toBe(200)
   expect(await page.text()).toContain("<html")
+})
+
+test("every path outside the public ones needs Access, however it is spelt", async () => {
+  const at = (path: string) => fetch(url.slice(0, -1) + path)
+  for (const path of [
+    "/admin",
+    "/ADMIN/",
+    "/Admin/api/bundles",
+    "/Healthz",
+    "/v1/Exchange",
+    "/nope",
+    // Runtimes may collapse the empty segment before the Worker sees it.
+    "//admin",
+  ]) {
+    expect([path, (await at(path)).status]).toEqual([path, 403])
+  }
+  // Paths the router could read differently from the gate are refused outright.
+  for (const path of ["/%61dmin", "/%2561dmin", "/x/..%2Fadmin", "/admin%2Fapi/bundles"]) {
+    expect([path, (await at(path)).status]).toEqual([path, 400])
+  }
+  for (const path of ["/", "/healthz"]) expect([path, (await at(path)).status]).toEqual([path, 200])
 })
 
 test("server functions are not served", async () => {

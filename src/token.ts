@@ -58,8 +58,11 @@ export const verifyToken = Effect.fnUntraced(function* (token: string, audience:
 // Maps a verification failure to the refusal it means. Failures to fetch or
 // read the issuer's keys are not refusals of the token: they are the broker's
 // own outage, and are recorded as such.
+// jose throws its base JOSEError class only when the JWKS response is not a
+// 200 or not JSON; every refusal of a token is a subclass.
 export const isJwksOutage = (error: unknown) =>
   !(error instanceof errors.JOSEError) ||
+  error.constructor === errors.JOSEError ||
   error instanceof errors.JWKSTimeout ||
   error instanceof errors.JWKSInvalid
 

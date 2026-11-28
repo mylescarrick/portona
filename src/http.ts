@@ -12,9 +12,46 @@ export const ExchangeRequest = Schema.Struct({ bundle: BundleName })
 
 // What the Worker's bindings provide to the exchange. Policies that fail to
 // validate fail every exchange closed, with a 500.
-// BROKER_MASTER_KEY_PREVIOUS is set only while rotating the master key, so it
-// is not declared in the config.
-type PortonaEnv = Env & { readonly BROKER_MASTER_KEY_PREVIOUS?: string }
+// BROKER_MASTER_KEY_PREVIOUS is set only while rotating the master key, and
+// PORTONA_MAINTENANCE only while recovering, so neither is declared in the
+// config.
+export type PortonaEnv = Env & {
+  readonly BROKER_MASTER_KEY_PREVIOUS?: string
+  readonly PORTONA_MAINTENANCE?: string
+}
+
+// With PORTONA_MAINTENANCE set to "on", the Worker refuses exchanges and admin
+// changes, and writes nothing to D1 for them. It is a binding, not a database
+// row, so restoring or rolling back the database cannot switch it off.
+export const inMaintenance = (env: PortonaEnv) => env.PORTONA_MAINTENANCE === "on"
+
+// Reads a request body of at most `max` bytes, counting bytes as they arrive
+// rather than buffering first. Returns undefined for a longer body.
+export const readCapped = (request: Request, max: number) =>
+  Effect.promise(async (): Promise<string | undefined> => {
+    if (Number(request.headers.get("content-length") ?? 0) > max) return undefined
+    if (!request.body) return ""
+    const reader = (request.body as ReadableStream<Uint8Array>).getReader()
+    const chunks: Array<Uint8Array> = []
+    let size = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > max) {
+        await reader.cancel()
+        return undefined
+      }
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return new TextDecoder().decode(bytes)
+  })
 
 export const masterKeysFor = (env: PortonaEnv) =>
   Layer.effect(
@@ -39,15 +76,17 @@ export const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } })
 
 // POST /v1/exchange. Cheap checks run before anything is written to D1, so
-// requests without a bearer token or a well-formed body cost no audit row.
+// requests without a bearer token or a well-formed body cost no audit row,
+// and neither does a token whose signature fails (see src/exchange.ts).
 // Every refusal, including an unknown bundle, gets the same response; broker
 // failures get a 5xx with no detail.
 export const handleExchange = (
   request: Request,
-  env: Env,
+  env: PortonaEnv,
   jwks: Layer.Layer<Jwks> = AmpJwks,
 ): Effect.Effect<Response> =>
   Effect.gen(function* () {
+    if (inMaintenance(env)) return json(503, { error: "unavailable" })
     const ip = request.headers.get("cf-connecting-ip") ?? "unknown"
     const { success } = yield* Effect.promise(() => env.EXCHANGE_RATE_LIMIT.limit({ key: ip }))
     if (!success) return json(429, { error: "rate_limited" })
@@ -57,11 +96,8 @@ export const handleExchange = (
     )?.[1]
     if (!token) return json(401, { error: "unauthorized" })
 
-    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
-      return json(413, { error: "too_large" })
-    }
-    const text = yield* Effect.promise(() => request.text())
-    if (text.length > MAX_BODY_BYTES) return json(413, { error: "too_large" })
+    const text = yield* readCapped(request, MAX_BODY_BYTES)
+    if (text === undefined) return json(413, { error: "too_large" })
     const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ExchangeRequest))(
       text,
     ).pipe(Effect.option)

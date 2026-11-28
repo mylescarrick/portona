@@ -25,6 +25,17 @@ export class Refused extends Schema.TaggedError<Refused>()("Refused", {
   detail: Schema.optional(Schema.String),
 }) {}
 
+// Refusals of tokens whose signature never verified. Anyone can send these, so
+// they are logged rather than written to D1, where they could grow the audit
+// table without bound. Every other refusal is of a token the issuer signed.
+const UNSIGNED: ReadonlySet<RefusalReason> = new Set([
+  "malformed_token",
+  "alg_not_allowed",
+  "unknown_key",
+  "bad_signature",
+])
+export const isUnsigned = (refused: Refused) => UNSIGNED.has(refused.reason)
+
 export const outcomeOf = (refused: Refused) =>
   refused.detail ? `${refused.reason}:${refused.detail}` : refused.reason
 

@@ -66,7 +66,7 @@ import type { AuditRow, SecretInfo } from "@/store"
 export const Route = createFileRoute("/admin/")({ ssr: false, component: Admin })
 
 type Bundle = { bundle: string; configured: boolean; secrets: Array<SecretInfo> }
-type Bundles = { admin: string; keyId: string; bundles: Array<Bundle> }
+type Bundles = { admin: string; keyId: string; maintenance: boolean; bundles: Array<Bundle> }
 type View = "bundles" | "audit" | "keys"
 type Notice = { ok: boolean; text: string }
 
@@ -116,10 +116,10 @@ function Admin() {
   }, [])
   useEffect(() => void load(), [load])
 
-  const act = async (label: string, run: () => Promise<unknown>) => {
+  const act = async <T,>(label: string | ((result: T) => string), run: () => Promise<T>) => {
     try {
-      await run()
-      setNotice({ ok: true, text: label })
+      const result = await run()
+      setNotice({ ok: true, text: typeof label === "string" ? label : label(result) })
     } catch (error) {
       setNotice({ ok: false, text: `Failed: ${(error as Error).message}` })
     }
@@ -199,6 +199,16 @@ function Admin() {
         </header>
 
         <main className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
+          {data.maintenance && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm"
+            >
+              <TriangleAlert className="size-4 text-warning" />
+              Maintenance is on: exchanges and changes are refused until PORTONA_MAINTENANCE is
+              removed.
+            </div>
+          )}
           {notice && (
             <div
               role="status"
@@ -238,7 +248,13 @@ function Admin() {
             <KeysView
               data={data}
               onReencrypt={() =>
-                act("Re-encrypted with the current key", () => call("reencrypt", {}))
+                act(
+                  ({ reencrypted, remaining }: { reencrypted: number; remaining: number }) =>
+                    remaining === 0
+                      ? `Re-encrypted ${reencrypted}. Every secret now uses the current key.`
+                      : `Re-encrypted ${reencrypted}; ${remaining} still on an older key. Run it again once Workers on the old key have drained.`,
+                  () => call<{ reencrypted: number; remaining: number }>("reencrypt", {}),
+                )
               }
             />
           )}

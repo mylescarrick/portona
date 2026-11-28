@@ -273,8 +273,11 @@ export const deleteSecret = Effect.fnUntraced(function* (input: {
 
 // Re-encrypts every row that is not under the current master key, keeping
 // its version, so the previous key can be retired. Each row is replaced only
-// if it still holds what was read; a row changed in the meantime was written
-// under the current key already, and is left alone.
+// if it still holds exactly what was read: the IV is fresh on every write, so
+// it tells a row apart from one deleted and recreated with the same version
+// and key. A row changed in the meantime is left alone. `remaining` counts
+// rows still on another key afterwards, such as one a Worker on the old key
+// wrote during the pass; run it again once old Workers have drained.
 export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
   const db = yield* Db
   const { current } = yield* MasterKeys
@@ -295,7 +298,7 @@ export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
         db
           .prepare(
             `update secrets set key_id = ?, iv = ?, ciphertext = ?
-             where bundle = ? and name = ? and version = ? and key_id = ?`,
+             where bundle = ? and name = ? and version = ? and key_id = ? and iv = ?`,
           )
           .bind(
             encrypted.key_id,
@@ -305,6 +308,7 @@ export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
             row.name,
             row.version,
             row.key_id,
+            row.iv,
           ),
         auditStatement(
           db,
@@ -316,5 +320,11 @@ export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
     )
     reencrypted += write.meta.changes
   }
-  return { reencrypted }
+  const left = yield* Effect.promise(() =>
+    db
+      .prepare("select count(*) as n from secrets where key_id != ?")
+      .bind(current.id)
+      .first<{ n: number }>(),
+  )
+  return { reencrypted, remaining: left?.n ?? 0 }
 })

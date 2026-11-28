@@ -35,7 +35,12 @@ beforeAll(() =>
 )
 
 const post = async (
-  init: { token?: string; body?: string; env?: Env; jwks?: Layer.Layer<Jwks> } = {},
+  init: {
+    token?: string
+    body?: string | ReadableStream<Uint8Array>
+    env?: Env
+    jwks?: Layer.Layer<Jwks>
+  } = {},
 ) => {
   const headers: Record<string, string> = { "content-type": "application/json" }
   if (init.token) headers.authorization = `Bearer ${init.token}`
@@ -91,7 +96,7 @@ describe("POST /v1/exchange", () => {
     }
   })
 
-  test("writes exactly one audit row per exchange attempt", async () => {
+  test("writes exactly one audit row per attempt with a signed token", async () => {
     expect(await auditRowsWritten(async () => post({ token: await mint() }))).toBe(1)
     expect(
       await auditRowsWritten(async () => post({ token: await mint({ user_id: "someone" }) })),
@@ -115,6 +120,51 @@ describe("POST /v1/exchange", () => {
       expect(await auditRowsWritten(async () => (response = await post(request)))).toBe(0)
       expect(response?.status).toBe(status)
     }
+  })
+
+  test("a well-formed but unsigned token is refused without an audit row", async () => {
+    let response: Awaited<ReturnType<typeof post>> | undefined
+    for (const token of ["a.b.c", await sign(validClaims(Date.now()), { key: "other" })]) {
+      expect(await auditRowsWritten(async () => (response = await post({ token })))).toBe(0)
+      expect(response?.status).toBe(403)
+    }
+  })
+
+  test("caps the body in bytes, also when it arrives without a length", async () => {
+    const token = await mint()
+    // Fewer characters than the cap, more bytes.
+    const multibyte = JSON.stringify({ bundle: "acme/sync", x: "é".repeat(600) })
+    expect(multibyte.length).toBeLessThan(MAX_BODY_BYTES)
+    // 1,200 bytes, 600 characters.
+    const chunk = new TextEncoder().encode("é".repeat(300))
+    const streamed = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk)
+        controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    for (const body of [multibyte, streamed]) {
+      let status = 0
+      expect(await auditRowsWritten(async () => ({ status } = await post({ token, body })))).toBe(0)
+      expect(status).toBe(413)
+    }
+  })
+
+  test("in maintenance, exchanges are refused with a 503 and write nothing", async () => {
+    const maintenance = { ...env, PORTONA_MAINTENANCE: "on" } as unknown as Env
+    let response: Awaited<ReturnType<typeof post>> | undefined
+    const token = await mint()
+    expect(
+      await auditRowsWritten(async () => (response = await post({ token, env: maintenance }))),
+    ).toBe(0)
+    expect(response).toEqual({
+      status: 503,
+      cacheControl: "no-store",
+      body: '{"error":"unavailable"}',
+    })
+    // The token was not used up.
+    expect((await post({ token })).status).toBe(200)
   })
 
   test("rate-limited requests write nothing", async () => {
