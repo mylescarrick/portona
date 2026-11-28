@@ -99,22 +99,36 @@ const when = (iso: string) =>
     second: "2-digit",
   })
 
+// "9:14am": when the page's data was last loaded.
+const clock = (d: Date) =>
+  `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}${d.getHours() < 12 ? "am" : "pm"}`
+
 function Admin() {
   const [view, setView] = useState<View>("bundles")
   const [data, setData] = useState<Bundles>()
   const [audit, setAudit] = useState<Array<AuditRow>>([])
   const [notice, setNotice] = useState<Notice>()
   const [adding, setAdding] = useState<string>()
+  const [loadedAt, setLoadedAt] = useState<Date>()
+  const [refreshing, setRefreshing] = useState(false)
 
   const load = useCallback(async () => {
     try {
       setData(await call<Bundles>("bundles"))
       setAudit((await call<{ entries: Array<AuditRow> }>("audit")).entries)
+      setLoadedAt(new Date())
     } catch (error) {
       setNotice({ ok: false, text: `Could not load: ${(error as Error).message}` })
     }
   }, [])
   useEffect(() => void load(), [load])
+
+  // Spin for one full turn (animate-spin takes 1s), so a fast reload still shows.
+  const refresh = async () => {
+    setRefreshing(true)
+    await Promise.all([load(), new Promise((resolve) => setTimeout(resolve, 1000))])
+    setRefreshing(false)
+  }
 
   const act = async <T,>(label: string | ((result: T) => string), run: () => Promise<T>) => {
     try {
@@ -189,8 +203,23 @@ function Admin() {
             <span className="text-foreground">{current.label}</span>
           </nav>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="icon" aria-label="Refresh" onClick={() => void load()}>
-              <RefreshCw />
+            {loadedAt && (
+              <time
+                dateTime={loadedAt.toISOString()}
+                title={`Updated at ${clock(loadedAt)}`}
+                className="font-mono text-xs text-muted-foreground tabular-nums"
+              >
+                {clock(loadedAt)}
+              </time>
+            )}
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="Refresh"
+              aria-busy={refreshing}
+              onClick={refreshing ? undefined : () => void refresh()}
+            >
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
             </Button>
             <Button
               aria-label="New secret"
