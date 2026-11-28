@@ -9,6 +9,7 @@ import {
   Info,
   KeyRound,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   ScrollText,
@@ -108,7 +109,8 @@ function Admin() {
   const [data, setData] = useState<Bundles>()
   const [audit, setAudit] = useState<Array<AuditRow>>([])
   const [notice, setNotice] = useState<Notice>()
-  const [adding, setAdding] = useState<string>()
+  // The secret form's target: a bundle to add to, plus a name when replacing one.
+  const [adding, setAdding] = useState<{ bundle: string; name?: string }>()
   const [loadedAt, setLoadedAt] = useState<Date>()
   const [refreshing, setRefreshing] = useState(false)
 
@@ -223,7 +225,7 @@ function Admin() {
             </Button>
             <Button
               aria-label="New secret"
-              onClick={() => setAdding(configured[0] ?? "")}
+              onClick={() => setAdding({ bundle: configured[0] ?? "" })}
               disabled={!configured.length}
             >
               <Plus data-icon="inline-start" />
@@ -270,7 +272,7 @@ function Admin() {
             <BundlesView
               data={data}
               audit={audit}
-              onAdd={setAdding}
+              onAdd={(bundle, name) => setAdding({ bundle, name })}
               onShowKeys={() => setView("keys")}
               onDelete={(bundle, name) =>
                 act(`Deleted ${name} from ${bundle}`, () => call("delete", { bundle, name }))
@@ -307,7 +309,7 @@ function Admin() {
 
       <SetSecretDialog
         bundles={configured}
-        bundle={adding}
+        target={adding}
         onClose={() => setAdding(undefined)}
         onSave={(bundle, name, value) =>
           act(`Saved ${name} in ${bundle}`, () => call("set", { bundle, name, value }))
@@ -383,7 +385,7 @@ function BundlesView({
 }: {
   data: Bundles
   audit: Array<AuditRow>
-  onAdd: (bundle: string) => void
+  onAdd: (bundle: string, name?: string) => void
   onDelete: (bundle: string, name: string) => Promise<void>
   onShowKeys: () => void
 }) {
@@ -474,7 +476,7 @@ function BundlesView({
                   <TableHead className={cn(headCell, "hidden w-64 sm:table-cell")}>
                     Updated
                   </TableHead>
-                  <TableHead className={cn(headCell, "w-14 pr-5 sm:w-16")} />
+                  <TableHead className={cn(headCell, "w-20 pr-5 sm:w-24")} />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -510,7 +512,19 @@ function BundlesView({
                         <div className="text-muted-foreground">{s.updated_by}</div>
                       </TableCell>
                       <TableCell className="pr-5 text-right">
-                        <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
+                        <div className="flex justify-end gap-1">
+                          {configured && (
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Replace ${s.name}`}
+                              onClick={() => onAdd(bundle, s.name)}
+                            >
+                              <Pencil />
+                            </Button>
+                          )}
+                          <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
+                        </div>
                       </TableCell>
                     </TableRow>
                   )
@@ -739,12 +753,12 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
 
 function SetSecretDialog({
   bundles,
-  bundle,
+  target: open,
   onClose,
   onSave,
 }: {
   bundles: Array<string>
-  bundle: string | undefined
+  target: { bundle: string; name?: string } | undefined
   onClose: () => void
   onSave: (bundle: string, name: string, value: string) => Promise<void>
 }) {
@@ -752,13 +766,14 @@ function SetSecretDialog({
   const [name, setName] = useState("")
   const [value, setValue] = useState("")
   const [saving, setSaving] = useState(false)
+  const replacing = open?.name
   useEffect(() => {
-    if (bundle !== undefined) {
-      setTarget(bundle)
-      setName("")
+    if (open !== undefined) {
+      setTarget(open.bundle)
+      setName(open.name ?? "")
       setValue("")
     }
-  }, [bundle])
+  }, [open])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -770,47 +785,66 @@ function SetSecretDialog({
   }
 
   return (
-    <Dialog open={bundle !== undefined} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={open !== undefined} onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
         <form onSubmit={(event) => void submit(event)} className="grid gap-4">
           <DialogHeader>
-            <DialogTitle>Set a secret</DialogTitle>
+            <DialogTitle>
+              {replacing ? (
+                <>
+                  Replace <span className="font-mono">{replacing}</span>
+                </>
+              ) : (
+                "Set a secret"
+              )}
+            </DialogTitle>
             <DialogDescription>
-              Saving an existing name stores a new version. The value is encrypted at once and never
-              shown again.
+              {replacing ? (
+                <>
+                  Stores a new version in <span className="font-mono">{target}</span>. Workloads get
+                  the new value on their next exchange.
+                </>
+              ) : (
+                "Saving an existing name stores a new version."
+              )}{" "}
+              The value is encrypted at once and never shown again.
             </DialogDescription>
           </DialogHeader>
+          {!replacing && (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="secret-bundle">Bundle</Label>
+                <Select value={target} onValueChange={setTarget}>
+                  <SelectTrigger id="secret-bundle" className="w-full font-mono">
+                    <SelectValue placeholder="Choose a bundle" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {bundles.map((b) => (
+                      <SelectItem key={b} value={b} className="font-mono">
+                        {b}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="secret-name">Name</Label>
+                <Input
+                  id="secret-name"
+                  aria-label="Secret name"
+                  placeholder="EMDASH_TOKEN"
+                  pattern="[A-Z_][A-Z0-9_]*"
+                  title="Uppercase letters, digits and underscores, as an environment variable"
+                  required
+                  className="font-mono"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+            </>
+          )}
           <div className="grid gap-2">
-            <Label htmlFor="secret-bundle">Bundle</Label>
-            <Select value={target} onValueChange={setTarget}>
-              <SelectTrigger id="secret-bundle" className="w-full font-mono">
-                <SelectValue placeholder="Choose a bundle" />
-              </SelectTrigger>
-              <SelectContent>
-                {bundles.map((b) => (
-                  <SelectItem key={b} value={b} className="font-mono">
-                    {b}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="secret-name">Name</Label>
-            <Input
-              id="secret-name"
-              aria-label="Secret name"
-              placeholder="EMDASH_TOKEN"
-              pattern="[A-Z_][A-Z0-9_]*"
-              title="Uppercase letters, digits and underscores, as an environment variable"
-              required
-              className="font-mono"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="secret-value">Value</Label>
+            <Label htmlFor="secret-value">{replacing ? "New value" : "Value"}</Label>
             <Input
               id="secret-value"
               aria-label="Secret value"
