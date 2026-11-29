@@ -6,13 +6,15 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "types": "astro sync"
+    "types": "astro sync",
+    "deploy": "astro build && cf deploy dist"
   },
   "devDependencies": {
     "@astrojs/starlight": "0.43.2",
     "astro": "7.4.13",
     "sharp": "0.35.5",
     "@fontsource-variable/geist": "5.3.0",
-    "@fontsource-variable/geist-mono": "5.3.0"
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "cf": "1.0.0-rc.6"
   }
 }
