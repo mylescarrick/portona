@@ -20,7 +20,8 @@ Run from the root:
   or `test` scripts, which would shadow the Bun built-ins.
 - `bun run --cwd site dev` serves the site; `bun run --cwd site build` builds it to `site/dist`.
 - `bun run --cwd site deploy` builds the site and deploys `site/dist` as the assets-only Worker
-  `portona-docs` (`site/cloudflare.config.ts`). It serves on workers.dev until it gets a domain.
+  `portona-docs` (`site/cloudflare.config.ts`). It serves on workers.dev until it gets a domain. Releases deploy it as the last step of the
+  `writing-changelog` skill; nothing deploys it automatically.
 
 ## Site
 

@@ -1,6 +1,6 @@
 ---
 name: writing-changelog
-description: "Writes Portona's changelog entry for a release, with screenshots of UI changes, and updates the docs the release affects. Use when cutting a release (bumping portona/package.json's version or tagging v*), when asked to write or update the changelog, or to backfill an entry for an existing tag."
+description: "Writes Portona's changelog entry for a release, with screenshots of UI changes, updates the docs the release affects, and deploys the docs site once the tag is pushed. Use when cutting a release (bumping portona/package.json's version or tagging v*), when asked to write or update the changelog, or to backfill an entry for an existing tag."
 ---
 
 # Writing the changelog
@@ -82,3 +82,28 @@ Run `bun run --cwd site build`, then preview the built site and look at the new 
 ```sh
 amp orb service start site-preview --port 4321 --command 'cd /home/user/workspace/repo/site && bunx astro preview --port 4321'
 ```
+
+## Deploy the site
+
+The site doesn't deploy itself. Once the release commit and tag are pushed and CI has passed on
+them, deploy it so the entry goes live. Use a short-lived device login scoped to Workers scripts,
+never an API token, and revoke it afterwards:
+
+1. Start the login in the background from outside the repository, and wait for its code:
+
+   ```sh
+   cd ~ && env -u CLOUDFLARE_API_TOKEN /home/user/workspace/repo/portona/node_modules/.bin/cf \
+     auth login --force --no-browser \
+     --scopes user:read account:read offline workers-scripts.read workers-scripts.write \
+     > /tmp/cf-login.log 2>&1 &
+   sleep 8; cat /tmp/cf-login.log
+   ```
+
+2. Ask the user to open https://dash.cloudflare.com/oauth2/device/verify, enter the code from the
+   log and approve it for the account that holds `portona-docs`. The code lasts five minutes. Set
+   the thread status to the question and wait for their reply.
+3. Check `bunx cf auth whoami` reports `authenticated: true`, then run `bun run --cwd site deploy`.
+4. Fetch the new entry's page on the URL the deploy prints, which matches `site` in
+   `site/astro.config.ts`, and check it returns 200 with the entry's title.
+5. Revoke the login with `cf auth logout`, and check `cf auth whoami` reports
+   `authenticated: false`.

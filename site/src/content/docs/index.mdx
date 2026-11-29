@@ -11,16 +11,20 @@ keeps secrets encrypted in D1.
 
 It's named after Portunus, the Roman god of keys and doors.
 
-**Status:** early prototype. The first issuer is Amp (`amp orb id-token`).
+**Status:** early prototype. It accepts tokens from Amp orbs (`amp orb id-token`) and GitHub
+Actions jobs.
 
 <ArchitectureDiagram />
 
 ## How it works
 
-1. A workload in an Amp orb runs `broker-run`, which mints a 60-second token scoped to its project.
+1. A workload runs `broker-run`. In an Amp orb it mints a 60-second token scoped to its project; in
+   a GitHub Actions job it uses the job's OIDC token.
 2. Portona checks the token's signature, issuer, audience and expiry, and records it so it can't be
    used again.
-3. It finds the policy for the requested bundle. The token's user and project must match it exactly.
+3. It finds the policy for the requested bundle. The token must come from the policy's issuer, and
+   every claim the policy names must match exactly: the user and project for Amp, or the repository,
+   branch, environment, workflow and event for GitHub Actions.
 4. It decrypts the bundle's secrets, writes an audit row, and returns them.
 5. `broker-run` runs your command with only the secrets you named in its environment.
 
