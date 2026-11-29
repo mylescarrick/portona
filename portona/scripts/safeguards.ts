@@ -43,7 +43,7 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "policy-issuer",
     rule: "A policy admits only tokens from its own issuer",
     file: "src/policies.ts",
-    find: "policy.issuer !== claims.issuer",
+    find: "principal.issuer !== claims.issuer",
     replace: "false",
     test: ["test/exchange.test.ts", "refuses a token from another issuer than the policy's"],
   },
@@ -61,15 +61,29 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     file: "src/exchange.ts",
     find: `  yield* claimJti(replayKey(claims), claims.exp + CLOCK_SKEW_SECONDS)
 
-  const policy = policyFor(yield* Policies, input.bundle)
-  if (!policy) return yield* new Refused({ reason: "unknown_bundle" })
-  const mismatch = mismatchedClaim(policy, claims)
-  if (mismatch) return yield* new Refused({ reason: "policy_mismatch", detail: mismatch })
+  const access = yield* Access
+  if (!environmentFor(access, input.environment)) {
+    return yield* new Refused({ reason: "unknown_bundle" })
+  }
+  const grantIds = yield* allowedBy(
+    access.grants,
+    input.environment,
+    claims,
+    input.names,
+    yield* Clock.currentTimeMillis,
+  )
 `,
-    replace: `  const policy = policyFor(yield* Policies, input.bundle)
-  if (!policy) return yield* new Refused({ reason: "unknown_bundle" })
-  const mismatch = mismatchedClaim(policy, claims)
-  if (mismatch) return yield* new Refused({ reason: "policy_mismatch", detail: mismatch })
+    replace: `  const access = yield* Access
+  if (!environmentFor(access, input.environment)) {
+    return yield* new Refused({ reason: "unknown_bundle" })
+  }
+  const grantIds = yield* allowedBy(
+    access.grants,
+    input.environment,
+    claims,
+    input.names,
+    yield* Clock.currentTimeMillis,
+  )
   yield* claimJti(replayKey(claims), claims.exp + CLOCK_SKEW_SECONDS)
 `,
     test: ["test/exchange.test.ts", "a token its policy refuses is used up"],
@@ -86,9 +100,9 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "audit-before-grant",
     rule: "No secrets are returned unless the grant's audit row was written",
     file: "src/exchange.ts",
-    find: 'yield* audit(input, claims, "ok", Object.keys(secrets))',
+    find: 'yield* audit(input, claims, "ok", Object.keys(secrets), grantIds)',
     replace:
-      'yield* Effect.catchCause(audit(input, claims, "ok", Object.keys(secrets)), () => Effect.void)',
+      'yield* Effect.catchCause(audit(input, claims, "ok", Object.keys(secrets), grantIds), () => Effect.void)',
     test: ["test/exchange.test.ts", "grants nothing when the audit write fails"],
   },
   {
@@ -122,6 +136,46 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     find: "[keys.current, keys.previous].find(",
     replace: "[keys.current].find(",
     test: ["test/backup.test.ts", "a backup restores into an empty database and decrypts"],
+  },
+  {
+    id: "environment-isolation",
+    rule: "A grant to one environment never admits a token to another",
+    file: "src/policies.ts",
+    find: "grants.filter((g) => g.environment === environment)",
+    replace: "grants.filter((g) => g.environment !== undefined)",
+    test: ["test/exchange.test.ts", "a grant to one environment never reaches another"],
+  },
+  {
+    id: "name-allowlist",
+    rule: "Every name requested must be granted, or the whole request is refused",
+    file: "src/policies.ts",
+    find: "!active.some((g) => covers(g, name))",
+    replace: "!active.some((g) => covers(g, names[0]))",
+    test: ["test/exchange.test.ts", "refuses the whole request when one name is not granted"],
+  },
+  {
+    id: "names-only",
+    rule: "An exchange returns only the names requested, never the rest of the environment",
+    file: "src/exchange.ts",
+    find: "loadBundle(input.environment, input.names)",
+    replace: "loadBundle(input.environment)",
+    test: ["test/exchange.test.ts", "returns only the names asked for"],
+  },
+  {
+    id: "narrowed-grant",
+    rule: "A grant narrowed to some names never admits the whole environment",
+    file: "src/policies.ts",
+    find: "active.filter((g) => !g.names)",
+    replace: "active",
+    test: ["test/exchange.test.ts", "never widens narrowed grants to the whole environment"],
+  },
+  {
+    id: "grant-expiry",
+    rule: "An expired grant admits nothing",
+    file: "src/policies.ts",
+    find: "Date.parse(g.expires) > nowMs",
+    replace: "Date.parse(g.expires) > nowMs / 1000",
+    test: ["test/exchange.test.ts", "an expired grant admits nothing"],
   },
   {
     id: "public-paths",

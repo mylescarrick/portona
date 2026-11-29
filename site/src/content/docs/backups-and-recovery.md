@@ -3,8 +3,8 @@ title: Backups and recovery
 description: Daily encrypted backups to R2, the maintenance switch, and how to restore.
 ---
 
-A daily cron writes every secrets row, still encrypted, to the `BACKUPS` bucket as
-`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. It also prunes audit rows and
+A daily cron writes every secrets row, still encrypted, with its details, and every federation to
+the `BACKUPS` bucket as `backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. It also prunes audit rows and
 expired token records. D1 Time Travel keeps a further 30 days of history.
 
 :::caution[Keep every master key]
@@ -24,8 +24,8 @@ off. Remove it and deploy to reopen.
 
 1. **Turn maintenance on** and deploy. Check that `POST /v1/exchange` returns 503.
 2. **Recover**, in one of three ways:
-   - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret replaces
-     the row of the same bundle and name; other rows, and the record of used tokens, are kept. The
+   - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret and
+     federation replaces the row of the same environment and name; other rows, and the record of used tokens, are kept. The
      batch runs as one transaction and adds a `restore` audit row.
 
      ```sh

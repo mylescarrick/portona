@@ -6,12 +6,19 @@ export class Db extends Context.Service<Db, D1Database>()("portona/Db") {}
 
 export type AuditEntry = {
   readonly actor: string
-  readonly action: "exchange" | "set" | "delete" | "reencrypt"
+  readonly action:
+    "exchange" | "set" | "delete" | "reencrypt" | "details" | "federation_set" | "federation_delete"
+  // The environment's name.
   readonly bundle: string
   readonly names: ReadonlyArray<string>
   readonly outcome: string
   readonly thread_id?: string | undefined
   readonly jti?: string | undefined
+  // Exchanges only. The environment's configured ID, if it has one.
+  readonly environment_id?: string | undefined
+  readonly issuer?: string | undefined
+  // The grants that allowed a granted exchange.
+  readonly grant_ids?: ReadonlyArray<string> | undefined
 }
 
 export type SecretRow = SecretRef & Encrypted
@@ -28,8 +35,8 @@ const auditStatement = (
 ) =>
   db
     .prepare(
-      `insert into audit (at, actor, thread_id, action, bundle, names, outcome, jti)
-       select ?, ?, ?, ?, ?, ?, ?, ?${onlyIfChanged ? " where changes() > 0" : ""}`,
+      `insert into audit (at, actor, thread_id, action, bundle, names, outcome, jti, environment_id, issuer, grant_ids)
+       select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${onlyIfChanged ? " where changes() > 0" : ""}`,
     )
     .bind(
       at,
@@ -40,6 +47,9 @@ const auditStatement = (
       JSON.stringify(entry.names),
       entry.outcome,
       entry.jti ?? null,
+      entry.environment_id ?? null,
+      entry.issuer ?? null,
+      entry.grant_ids ? JSON.stringify(entry.grant_ids) : null,
     )
 
 export const writeAudit = Effect.fnUntraced(function* (entry: AuditEntry) {
@@ -95,14 +105,20 @@ const toSecretRow = <R extends StoredRow>(row: R) => ({
   ciphertext: new Uint8Array(row.ciphertext),
 })
 
-export const loadBundle = Effect.fnUntraced(function* (bundle: string) {
+// An environment's rows, still encrypted: those named, or all of them. At
+// most 64 names, within D1's limit on bound parameters.
+export const loadBundle = Effect.fnUntraced(function* (
+  bundle: string,
+  names?: ReadonlyArray<string>,
+) {
   const db = yield* Db
+  const only = names ? ` and name in (${names.map(() => "?").join(", ")})` : ""
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        "select bundle, name, version, key_id, iv, ciphertext from secrets where bundle = ? order by name",
+        `select bundle, name, version, key_id, iv, ciphertext from secrets where bundle = ?${only} order by name`,
       )
-      .bind(bundle)
+      .bind(bundle, ...(names ?? []))
       .all<StoredRow>(),
   )
   return results.map((row): SecretRow => toSecretRow(row))
@@ -114,13 +130,22 @@ export const loadAllSecrets = Effect.fnUntraced(function* () {
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by
+        `select bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by,
+                owner, expires_at, notes
          from secrets order by bundle, name`,
       )
-      .all<StoredRow & { updated_at: string; updated_by: string }>(),
+      .all<StoredRow & { updated_at: string; updated_by: string } & SecretDetails>(),
   )
   return results.map(toSecretRow)
 })
+
+// Inventory about a secret, never its value: who owns it, the date it
+// should be rotated by, and notes such as where it is issued.
+export type SecretDetails = {
+  readonly owner: string | null
+  readonly expires_at: string | null
+  readonly notes: string | null
+}
 
 export type SecretInfo = {
   readonly bundle: string
@@ -129,7 +154,7 @@ export type SecretInfo = {
   readonly key_id: string
   readonly updated_at: string
   readonly updated_by: string
-}
+} & SecretDetails
 
 // What the admin pages show about stored secrets: never their values.
 export const listSecrets = Effect.fnUntraced(function* () {
@@ -137,7 +162,8 @@ export const listSecrets = Effect.fnUntraced(function* () {
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        "select bundle, name, version, key_id, updated_at, updated_by from secrets order by bundle, name",
+        `select bundle, name, version, key_id, updated_at, updated_by, owner, expires_at, notes
+         from secrets order by bundle, name`,
       )
       .all<SecretInfo>(),
   )
@@ -153,6 +179,9 @@ export type AuditRow = {
   readonly bundle: string
   readonly names: ReadonlyArray<string>
   readonly outcome: string
+  readonly environment_id: string | null
+  readonly issuer: string | null
+  readonly grant_ids: ReadonlyArray<string> | null
 }
 
 // Newest first, a page at a time: rows with an id below `before`.
@@ -161,13 +190,17 @@ export const listAudit = Effect.fnUntraced(function* (before: number | undefined
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select id, at, actor, thread_id, action, bundle, names, outcome from audit
-         where id < ? order by id desc limit ?`,
+        `select id, at, actor, thread_id, action, bundle, names, outcome, environment_id, issuer, grant_ids
+         from audit where id < ? order by id desc limit ?`,
       )
       .bind(before ?? Number.MAX_SAFE_INTEGER, limit)
-      .all<Omit<AuditRow, "names"> & { names: string }>(),
+      .all<Omit<AuditRow, "names" | "grant_ids"> & { names: string; grant_ids: string | null }>(),
   )
-  return results.map((row): AuditRow => ({ ...row, names: JSON.parse(row.names) as Array<string> }))
+  return results.map((row): AuditRow => ({
+    ...row,
+    names: JSON.parse(row.names) as Array<string>,
+    grant_ids: row.grant_ids === null ? null : (JSON.parse(row.grant_ids) as Array<string>),
+  }))
 })
 
 export class WriteConflict extends Schema.TaggedError<WriteConflict>()("WriteConflict", {
@@ -260,6 +293,134 @@ export const deleteSecret = Effect.fnUntraced(function* (input: {
         {
           actor: input.actor,
           action: "delete",
+          bundle: input.bundle,
+          names: [input.name],
+          outcome: "ok",
+        },
+        { onlyIfChanged: true },
+      ),
+    ]),
+  )
+  return { deleted: result.meta.changes === 1 }
+})
+
+// Sets a secret's inventory details, replacing all three. Returns whether
+// the secret exists; only a change to an existing secret is audited.
+export const setDetails = Effect.fnUntraced(function* (
+  input: { readonly bundle: string; readonly name: string; readonly actor: string } & SecretDetails,
+) {
+  const db = yield* Db
+  const at = yield* now
+  const [result] = yield* Effect.promise(() =>
+    db.batch([
+      db
+        .prepare(
+          "update secrets set owner = ?, expires_at = ?, notes = ? where bundle = ? and name = ?",
+        )
+        .bind(input.owner, input.expires_at, input.notes, input.bundle, input.name),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "details",
+          bundle: input.bundle,
+          names: [input.name],
+          outcome: "ok",
+        },
+        { onlyIfChanged: true },
+      ),
+    ]),
+  )
+  return { updated: result.meta.changes === 1 }
+})
+
+export type Federation = {
+  readonly bundle: string
+  readonly name: string
+  readonly provider: string
+  readonly issuer: string
+  readonly subject: string
+  readonly reference: string
+  readonly owner: string | null
+  readonly verified_at: string | null
+  readonly updated_at: string
+  readonly updated_by: string
+}
+
+export const listFederations = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by
+         from federations order by bundle, name`,
+      )
+      .all<Federation>(),
+  )
+  return results
+})
+
+// Records a federation, replacing one of the same name. `verified` stamps
+// it as checked against the provider now; saving without it clears the
+// stamp, since the record may no longer match the provider.
+export const setFederation = Effect.fnUntraced(function* (
+  input: Omit<Federation, "verified_at" | "updated_at" | "updated_by"> & {
+    readonly verified: boolean
+    readonly actor: string
+  },
+) {
+  const db = yield* Db
+  const at = yield* now
+  yield* Effect.promise(() =>
+    db.batch([
+      db
+        .prepare(
+          `insert or replace into federations
+             (bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          input.bundle,
+          input.name,
+          input.provider,
+          input.issuer,
+          input.subject,
+          input.reference,
+          input.owner,
+          input.verified ? at : null,
+          at,
+          input.actor,
+        ),
+      auditStatement(db, at, {
+        actor: input.actor,
+        action: "federation_set",
+        bundle: input.bundle,
+        names: [input.name],
+        outcome: "ok",
+      }),
+    ]),
+  )
+})
+
+export const deleteFederation = Effect.fnUntraced(function* (input: {
+  readonly bundle: string
+  readonly name: string
+  readonly actor: string
+}) {
+  const db = yield* Db
+  const at = yield* now
+  const [result] = yield* Effect.promise(() =>
+    db.batch([
+      db
+        .prepare("delete from federations where bundle = ? and name = ?")
+        .bind(input.bundle, input.name),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "federation_delete",
           bundle: input.bundle,
           names: [input.name],
           outcome: "ok",

@@ -6,7 +6,7 @@
 //   portona-assemble [--mode <mode>]
 //
 // The deployment's config supplies the Worker's name, bindings, triggers and
-// PORTONA_POLICIES; the compatibility date and flags come from the prebuilt
+// access configuration (PORTONA_ACCESS, PORTONA_POLICIES or both); the compatibility date and flags come from the prebuilt
 // Worker, because its code was bundled for them.
 import { resolveAndParseConfig, type ParsedBuildOutputWorkerConfig } from "@cloudflare/config"
 import { getWorkerDir, writeRootConfig, writeWorkerConfig } from "@cloudflare/build-output-utils"
@@ -16,7 +16,8 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { pathToFileURL } from "node:url"
 import packageJson from "../package.json" with { type: "json" }
-import { decodeAdminConfig, decodePolicies } from "../src/config"
+import { decodeAdminConfig } from "../src/config"
+import { loadAccess } from "../src/policies"
 
 const { values } = parseArgs({ options: { mode: { type: "string", default: "production" } } })
 const buildContext = { mode: values.mode, isPreview: false }
@@ -36,10 +37,21 @@ if (!parsed.success) fail(`invalid cloudflare.config.ts\n${parsed.error.message}
 const { worker, ...settings } = parsed.data!
 if (!worker) fail("cloudflare.config.ts defines no worker")
 
-const policies = worker!.env?.PORTONA_POLICIES
-if (policies?.type !== "json") fail("env.PORTONA_POLICIES must be a bindings.json(...) value")
-await Effect.runPromise(decodePolicies(policies.value)).catch((error) =>
-  fail(`invalid PORTONA_POLICIES\n${String(error)}`),
+// Checked as the Worker loads them, so a deployment the Worker would refuse
+// is never assembled.
+const jsonBinding = (name: "PORTONA_POLICIES" | "PORTONA_ACCESS") => {
+  const binding = worker!.env?.[name]
+  if (binding === undefined) return undefined
+  if (binding.type !== "json") fail(`env.${name} must be a bindings.json(...) value`)
+  return (binding as { value: unknown }).value
+}
+const policies = jsonBinding("PORTONA_POLICIES")
+const access = jsonBinding("PORTONA_ACCESS")
+if (policies === undefined && access === undefined) {
+  fail("env needs PORTONA_ACCESS or PORTONA_POLICIES")
+}
+await Effect.runPromise(loadAccess(policies, access)).catch((error) =>
+  fail(`invalid access configuration\n${String(error)}`),
 )
 const admin = worker!.env?.PORTONA_ADMIN
 if (admin === undefined) {

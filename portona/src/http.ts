@@ -1,21 +1,39 @@
 import { Cause, Effect, Layer, Schema } from "effect"
-import { BundleName, decodePolicies } from "./config"
+import { BundleName, SecretName } from "./config"
 import { importMasterKey, MasterKeys } from "./crypto"
 import { exchange } from "./exchange"
-import { Policies } from "./policies"
+import { Access, loadAccess } from "./policies"
 import { Db } from "./store"
 import { Jwks, RemoteJwks } from "./token"
 
-export const MAX_BODY_BYTES = 1024
+// 64 names of the longest allowed length fit.
+export const MAX_BODY_BYTES = 16 * 1024
+export const MAX_NAMES = 64
 
-export const ExchangeRequest = Schema.Struct({ bundle: BundleName })
+// `environment` names what to fetch; `bundle` is its older name, and a
+// request sends exactly one. With `names`, only those secrets are fetched.
+export const ExchangeRequest = Schema.Struct({
+  environment: Schema.optionalKey(BundleName),
+  bundle: Schema.optionalKey(BundleName),
+  names: Schema.optionalKey(
+    Schema.Array(SecretName).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_NAMES)),
+  ),
+}).check(
+  Schema.makeFilter((body) => (body.environment === undefined) !== (body.bundle === undefined), {
+    expected: "exactly one of environment and bundle",
+  }),
+)
 
-// What the Worker's bindings provide to the exchange. Policies that fail to
-// validate fail every exchange closed, with a 500.
+// What the Worker's bindings provide to the exchange. Access configuration
+// that fails to validate fails every exchange closed, with a 500.
 // BROKER_MASTER_KEY_PREVIOUS is set only while rotating the master key, and
 // PORTONA_MAINTENANCE only while recovering, so neither is declared in the
 // config.
-export type PortonaEnv = Env & {
+// PORTONA_POLICIES and PORTONA_ACCESS are each optional: a deployment may
+// use either or both.
+export type PortonaEnv = Omit<Env, "PORTONA_POLICIES" | "PORTONA_ACCESS"> & {
+  readonly PORTONA_POLICIES?: unknown
+  readonly PORTONA_ACCESS?: unknown
   readonly BROKER_MASTER_KEY_PREVIOUS?: string
   readonly PORTONA_MAINTENANCE?: string
 }
@@ -68,7 +86,7 @@ export const masterKeysFor = (env: PortonaEnv) =>
 export const servicesFor = (env: PortonaEnv) =>
   Layer.mergeAll(
     Layer.succeed(Db, env.DB),
-    Layer.effect(Policies, decodePolicies(env.PORTONA_POLICIES)),
+    Layer.effect(Access, loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS)),
     masterKeysFor(env),
   )
 
@@ -78,8 +96,8 @@ export const json = (status: number, body: unknown) =>
 // POST /v1/exchange. Cheap checks run before anything is written to D1, so
 // requests without a bearer token or a well-formed body cost no audit row,
 // and neither does a token whose signature fails (see src/exchange.ts).
-// Every refusal, including an unknown bundle, gets the same response; broker
-// failures get a 5xx with no detail.
+// Every refusal, including an unknown environment or name, gets the same
+// response; broker failures get a 5xx with no detail.
 export const handleExchange = (
   request: Request,
   env: PortonaEnv,
@@ -103,9 +121,11 @@ export const handleExchange = (
     ).pipe(Effect.option)
     if (body._tag === "None") return json(400, { error: "bad_request" })
 
+    const { environment, bundle, names } = body.value
     const result = yield* exchange({
       token,
-      bundle: body.value.bundle,
+      environment: (environment ?? bundle)!,
+      names: names && [...new Set(names)],
       audience: env.BROKER_AUDIENCE,
     }).pipe(Effect.provide(Layer.merge(servicesFor(env), jwks)))
     return json(200, result)

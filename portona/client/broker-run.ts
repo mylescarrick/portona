@@ -1,14 +1,16 @@
 #!/usr/bin/env bun
-// Runs a command with a Portona bundle's secrets in its environment.
+// Runs a command with secrets from a Portona environment in its environment.
 //
 //   BROKER_URL=https://portona.example.workers.dev \
 //   BROKER_AUDIENCE=urn:portona:example \
-//   bun broker-run.ts --bundle outlearn/sync --env API_TOKEN,API_SECRET -- bun run ./scripts/sync.ts
+//   bun broker-run.ts --environment webapp/staging --env API_TOKEN,API_SECRET -- bun run ./scripts/sync.ts
 //
-// It mints a workload token for BROKER_AUDIENCE, exchanges it for the bundle, and starts the command with exactly the --env names added to its
-// environment, passing the exit code through. A name the bundle lacks stops
-// the run; names the bundle has but --env doesn't list are dropped, so the
-// broker cannot set PATH or anything else the caller didn't ask for. It never
+// It mints a workload token for BROKER_AUDIENCE, exchanges it for exactly the
+// --env names, and starts the command with them added to its environment,
+// passing the exit code through. Portona refuses the whole exchange if any
+// name is not granted or has no secret. Anything else in the response is
+// dropped, so the broker cannot set PATH or anything else the caller didn't
+// ask for. --bundle is the older name for --environment. It never
 // prints secret values or what Portona sends back, and never writes them to
 // disk. This file has no dependencies beyond Bun, so it can be copied into
 // another repository.
@@ -91,6 +93,7 @@ export const fetchBundle = async (options: {
   readonly url: string
   readonly audience: string
   readonly bundle: string
+  readonly names?: ReadonlyArray<string>
   readonly mintToken?: MintToken
 }): Promise<Record<string, string>> => {
   const url = exchangeUrl(options.url)
@@ -100,7 +103,9 @@ export const fetchBundle = async (options: {
     method: "POST",
     redirect: "error",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ bundle: options.bundle }),
+    // Sent as `bundle`, which every Portona version accepts; one older than
+    // 0.4 ignores `names` and returns the whole environment.
+    body: JSON.stringify({ bundle: options.bundle, names: options.names }),
   }).catch(() => {
     throw new BrokerError(`could not reach Portona at ${url.origin}`)
   })
@@ -135,7 +140,7 @@ export const run = async (options: {
   if (options.names.length === 0 || invalid.length > 0) {
     throw new BrokerError(`--env needs environment variable names, not: ${invalid.join(", ")}`)
   }
-  const secrets = await fetchBundle(options)
+  const secrets = await fetchBundle({ ...options, names: [...new Set(options.names)] })
   const missing = options.names.filter((name) => !Object.hasOwn(secrets, name) || !secrets[name])
   if (missing.length > 0) {
     throw new BrokerError(`${options.bundle} has no value for ${missing.join(", ")}`)
@@ -153,20 +158,26 @@ export const run = async (options: {
 
 if (import.meta.main) {
   const { values, positionals } = parseArgs({
-    options: { bundle: { type: "string" }, env: { type: "string", multiple: true } },
+    options: {
+      environment: { type: "string" },
+      bundle: { type: "string" },
+      env: { type: "string", multiple: true },
+    },
     allowPositionals: true,
   })
   const url = process.env.BROKER_URL
   const audience = process.env.BROKER_AUDIENCE
   const names = (values.env ?? []).flatMap((value) => value.split(",")).filter(Boolean)
-  if (!values.bundle || names.length === 0 || positionals.length === 0 || !url || !audience) {
+  const bundle = values.environment ?? values.bundle
+  const both = values.environment !== undefined && values.bundle !== undefined
+  if (!bundle || both || names.length === 0 || positionals.length === 0 || !url || !audience) {
     console.error(
-      "usage: BROKER_URL=… BROKER_AUDIENCE=… broker-run --bundle <owner/name> --env NAME[,NAME…] -- <command…>",
+      "usage: BROKER_URL=… BROKER_AUDIENCE=… broker-run --environment <app/environment> --env NAME[,NAME…] -- <command…>",
     )
     process.exit(64)
   }
   try {
-    process.exit(await run({ url, audience, bundle: values.bundle, names, command: positionals }))
+    process.exit(await run({ url, audience, bundle, names, command: positionals }))
   } catch (error) {
     console.error(`broker-run: ${error instanceof BrokerError ? error.message : String(error)}`)
     process.exit(1)

@@ -17,25 +17,25 @@ access policies and Cloudflare settings. The public repository never contains de
   - `BROKER_AUDIENCE`: the audience tokens must carry, unique to this deployment
   - `BROKER_MASTER_KEY: bindings.secret()`
   - `EXCHANGE_RATE_LIMIT: bindings.rateLimit(...)`
-  - `PORTONA_POLICIES: bindings.json(policies)`
-- `policies.ts`, typed with `import type { Policies } from "portona/config"`. See
-  [Policies](/policies/).
+  - `PORTONA_ACCESS: bindings.json(access)`, `PORTONA_POLICIES: bindings.json(policies)`, or both
+- `access.ts` typed with `import type { Access } from "portona/config"`, or `policies.ts` typed with
+  `Policies`. See [Environments and grants](/policies/).
 - Optionally `PORTONA_ADMIN: bindings.json({ teamDomain, audience, emails } satisfies AdminConfig)`
   to turn on the [admin pages](/admin-pages/).
 
 ## Deploy
 
 ```sh
-bunx portona-assemble [--mode staging]   # validates policies, writes .cloudflare/output
+bunx portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
 bunx cf deploy --prebuilt
 ```
 
-`portona-assemble` decodes `PORTONA_POLICIES` and `PORTONA_ADMIN` strictly, so an unknown or
+`portona-assemble` decodes `PORTONA_ACCESS`, `PORTONA_POLICIES` and `PORTONA_ADMIN` strictly, so an unknown or
 misspelt key fails the build. It then wraps your config around the prebuilt Worker from the release.
 The compatibility date and flags come from the prebuilt Worker, because its code was bundled for
 them.
 
-Give each environment, such as staging and production, its own audience, D1 database, R2 bucket,
+Give each deployment, such as staging and production, its own audience, D1 database, R2 bucket,
 master key and rate-limit namespace. A staging token is then refused by production.
 
 ## Master key
@@ -52,5 +52,7 @@ manager **before** storing any secret. Without it, every secret and every backup
 ## Releases
 
 Pushing a `v*` tag to the Portona repository runs CI and publishes `portona-<version>.tgz` as a
-GitHub release. To upgrade, move your dependency to the new tarball's URL in a reviewed commit and
-deploy. The [changelog](/changelog/) describes each release.
+GitHub release. To upgrade, move your dependency to the new tarball's URL in a reviewed commit,
+apply any new migrations from `node_modules/portona/migrations` before deploying
+(`cf d1 migrations apply <database-id>`), then deploy. Migrations only add, so the previous release
+keeps working on a migrated database. The [changelog](/changelog/) describes each release.

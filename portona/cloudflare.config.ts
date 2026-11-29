@@ -1,5 +1,5 @@
 import { bindings, defineConfig, triggers } from "cf/config"
-import type { AdminConfig, Policies } from "./src/config"
+import type { Access, AdminConfig, Policies } from "./src/config"
 
 // Local development, and the build that `bun run build:release` packages.
 // Real deployments live in their own repositories: they supply a config like
@@ -33,6 +33,25 @@ export default defineConfig({
           },
         },
       } satisfies Policies),
+      PORTONA_ACCESS: bindings.json({
+        environments: { "example/staging": { id: "env_example0001" } },
+        grants: {
+          "example-dev-twilio": {
+            environment: "example/staging",
+            principal: {
+              issuer: "amp",
+              claims: {
+                user_id: "user_example",
+                project_id: "project-example",
+                token_use: "exchanged",
+              },
+            },
+            permission: "fetch",
+            names: ["TWILIO_AUTH_TOKEN"],
+            note: "Local development",
+          },
+        },
+      } satisfies Access),
       // Optional: without it the admin pages are off. Locally there is no
       // Access in front, so every /admin request is refused.
       PORTONA_ADMIN: bindings.json({

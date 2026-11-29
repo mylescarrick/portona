@@ -9,7 +9,15 @@ import { BrokerError, run } from "../client/broker-run"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
 import { AMP_ISSUER, ISSUERS } from "../src/token"
-import { AUDIENCE, githubClaims, jwk, sign, TEST_POLICIES, validClaims } from "./issuer"
+import {
+  AUDIENCE,
+  githubClaims,
+  jwk,
+  sign,
+  TEST_ACCESS,
+  TEST_POLICIES,
+  validClaims,
+} from "./issuer"
 import { applyMigrations } from "./miniflare"
 
 // End to end: the built Worker running in workerd, called by the client.
@@ -75,6 +83,7 @@ const mf = new Miniflare({
           BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
           BROKER_MASTER_KEY: { type: "text", value: masterKey },
           PORTONA_POLICIES: { type: "json", value: TEST_POLICIES },
+          PORTONA_ACCESS: { type: "json", value: TEST_ACCESS },
           PORTONA_ADMIN: {
             type: "json",
             value: { teamDomain: ACCESS_TEAM, audience: ACCESS_AUD, emails: [ADMIN] },
@@ -114,6 +123,11 @@ await Effect.runPromise(
     .pipe(
       Effect.andThen(
         setSecret({ bundle: "acme/deploy", name: "DEPLOY_KEY", value: "deploy-1", actor: "seed" }),
+      ),
+    )
+    .pipe(
+      Effect.andThen(
+        setSecret({ bundle: "webapp/staging", name: "TWILIO_SID", value: "sid-s", actor: "seed" }),
       ),
     )
     .pipe(
@@ -240,10 +254,51 @@ test("the client stops without running the command when Portona refuses, without
   )
 })
 
-test("the client stops when the bundle lacks a requested name", async () => {
-  await expect(client({ names: ["EMDASH_TOKEN", "MISSING_TOKEN"] })).rejects.toThrow(
-    new BrokerError("acme/sync has no value for MISSING_TOKEN"),
-  )
+test("the client fetches only granted names from a narrowed grant, recording the grant", async () => {
+  const code = await client({
+    bundle: "webapp/staging",
+    names: ["TWILIO_SID"],
+    command: [process.execPath, "-e", "process.exit(process.env.TWILIO_SID === 'sid-s' ? 7 : 1)"],
+  })
+  expect(code).toBe(7)
+  expect(
+    await db
+      .prepare(
+        "select outcome, names, environment_id, grant_ids from audit order by id desc limit 1",
+      )
+      .first(),
+  ).toEqual({
+    outcome: "ok",
+    names: '["TWILIO_SID"]',
+    environment_id: "env_webappstaging1",
+    grant_ids: '["amp-dev-twilio"]',
+  })
+})
+
+test("Portona refuses a missing or ungranted name, so the command never runs", async () => {
+  for (const [bundle, names] of [
+    ["acme/sync", ["EMDASH_TOKEN", "MISSING_TOKEN"]],
+    ["webapp/staging", ["TWILIO_SID", "STRIPE_KEY"]],
+  ] as const) {
+    await expect(client({ bundle, names: [...names] })).rejects.toThrow(
+      new BrokerError(`Portona refused ${bundle}: HTTP 403`),
+    )
+  }
+})
+
+test("the client drops names it did not ask for, as an older Portona returns them", async () => {
+  const older = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ secrets: { EMDASH_TOKEN: "emdash-1", PATH: "/nowhere" } }),
+  })
+  try {
+    expect(await client({ url: `http://localhost:${older.port}` })).toBe(7)
+    await expect(
+      client({ url: `http://localhost:${older.port}`, names: ["EMDASH_TOKEN", "MISSING_TOKEN"] }),
+    ).rejects.toThrow(new BrokerError("acme/sync has no value for MISSING_TOKEN"))
+  } finally {
+    await older.stop()
+  }
 })
 
 test("the client refuses plain HTTP off loopback, and redirects, before sending a token", async () => {

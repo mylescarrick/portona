@@ -17,7 +17,7 @@ import packageJson from "../package.json" with { type: "json" }
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
 import { AMP_ISSUER } from "../src/token"
-import { jwk, sign, TEST_POLICIES, validClaims } from "../test/issuer"
+import { jwk, sign, TEST_ACCESS, TEST_POLICIES, validClaims } from "../test/issuer"
 
 const tarball = process.argv[2]
 if (!tarball || process.argv.includes("--help")) {
@@ -56,9 +56,10 @@ try {
   await Bun.write(
     join(dir, "cloudflare.config.ts"),
     `import { bindings, defineConfig, triggers } from "cf/config"
-import type { AdminConfig, Policies } from "portona/config"
+import type { Access, AdminConfig, Policies } from "portona/config"
 
 const policies = ${JSON.stringify(TEST_POLICIES)} satisfies Policies
+const access = ${JSON.stringify(TEST_ACCESS)} satisfies Access
 
 export default defineConfig(({ mode }) => ({
   worker: {
@@ -76,6 +77,9 @@ export default defineConfig(({ mode }) => ({
           ? { "acme/sync": { ...policies["acme/sync"], claims: { projectid: "x" } } }
           : policies,
       ),
+      // Production uses PORTONA_POLICIES alone, as a deployment from before
+      // 0.4 does; staging adds environments and grants.
+      ...(mode === "staging" ? { PORTONA_ACCESS: bindings.json(access) } : {}),
       ...(mode === "staging"
         ? {
             PORTONA_ADMIN: bindings.json({
@@ -121,7 +125,8 @@ export default defineConfig(({ mode }) => ({
       config.name === (mode === "staging" ? "smoke-staging" : "smoke") &&
         config.env.DB?.name === `smoke-${mode}` &&
         config.env.BROKER_AUDIENCE?.value === `urn:smoke:${mode}` &&
-        "PORTONA_ADMIN" in config.env === (mode === "staging"),
+        "PORTONA_ADMIN" in config.env === (mode === "staging") &&
+        "PORTONA_ACCESS" in config.env === (mode === "staging"),
       `mode ${mode} has its own name and bindings`,
     )
     check(
@@ -137,7 +142,7 @@ export default defineConfig(({ mode }) => ({
 
   const invalid = run(["bunx", "portona-assemble", "--mode", "invalid"], dir)
   check(
-    invalid.code !== 0 && invalid.output.includes("invalid PORTONA_POLICIES"),
+    invalid.code !== 0 && invalid.output.includes("invalid access configuration"),
     "a misspelt policy claim stops portona-assemble",
   )
 
@@ -186,7 +191,10 @@ export default defineConfig(({ mode }) => ({
       )
     }
     await Effect.runPromise(
-      setSecret({ bundle: "acme/sync", name: "SMOKE", value: "smoke-1", actor: "smoke" }).pipe(
+      Effect.andThen(
+        setSecret({ bundle: "acme/sync", name: "SMOKE", value: "smoke-1", actor: "smoke" }),
+        setSecret({ bundle: "webapp/staging", name: "TWILIO_SID", value: "sid-1", actor: "smoke" }),
+      ).pipe(
         Effect.provide(
           Layer.merge(
             Layer.succeed(Db, db),
@@ -200,16 +208,25 @@ export default defineConfig(({ mode }) => ({
     )
     const url = await mf.ready
     check((await fetch(new URL("/healthz", url))).status === 200, "/healthz answers 200")
-    const token = await sign({ ...validClaims(Date.now()), aud: "urn:smoke:staging" })
-    const response = await fetch(new URL("/v1/exchange", url), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ bundle: "acme/sync" }),
-    })
-    const body = await response.json<{ secrets?: Record<string, string> }>()
+    const exchange = async (body: unknown) => {
+      const token = await sign({ ...validClaims(Date.now()), aud: "urn:smoke:staging" })
+      const response = await fetch(new URL("/v1/exchange", url), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      const json = await response.json<{ secrets?: Record<string, string> }>()
+      return { status: response.status, secrets: json.secrets }
+    }
+    const legacy = await exchange({ bundle: "acme/sync" })
     check(
-      response.status === 200 && body.secrets?.SMOKE === "smoke-1",
+      legacy.status === 200 && legacy.secrets?.SMOKE === "smoke-1",
       "the assembled Worker grants an exchange its policy allows",
+    )
+    const granted = await exchange({ environment: "webapp/staging", names: ["TWILIO_SID"] })
+    check(
+      granted.status === 200 && granted.secrets?.TWILIO_SID === "sid-1",
+      "the assembled Worker grants a named secret its PORTONA_ACCESS grant allows",
     )
   } finally {
     await mf.dispose()

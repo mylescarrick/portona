@@ -53,8 +53,16 @@ and admin pages; Effect holds the domain logic.
   tests, and when deciding how to test a change or a release. It holds the testing principles, where
   each kind of test goes, the helpers, and the safeguard mutation checks (`bun run safeguards`).
 
-## Policies
+## Access
 
-`src/config.ts` defines the policy schema that deployments write against; the Worker receives them
-in the `PORTONA_POLICIES` binding. Decode policies strictly (`onExcessProperty: "error"`) so a
-misspelt claim fails instead of being dropped. Never match on `email` or `workspace_id` claims.
+`src/config.ts` defines the schema deployments write against: environments and grants in the
+`PORTONA_ACCESS` binding, and the older one-grant-per-bundle `PORTONA_POLICIES`; `src/policies.ts`
+merges both and decides each request (`allowedBy`). Decode both strictly
+(`onExcessProperty: "error"`) so a misspelt claim or field fails instead of being dropped. Never
+match on `email` or `workspace_id` claims. Grants only ever add access: never let one grant narrow
+or veto another, and check every requested name before decrypting anything.
+
+## Migrations
+
+Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps
+working on a migrated database and a rollback needs no down-migration.

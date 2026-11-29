@@ -1,8 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { decodePolicies } from "../src/config"
+import { decodeAccess, decodePolicies } from "../src/config"
 import { effect } from "./effect"
-import { TEST_POLICIES } from "./issuer"
+import { TEST_ACCESS, TEST_POLICIES } from "./issuer"
 
 const claims = TEST_POLICIES["acme/sync"].claims
 const rejects = (policies: unknown) =>
@@ -90,6 +90,92 @@ effect(
       })
       yield* rejects({ "acme/deploy": { ...github, claims: { ...github.claims, ...claims } } })
       yield* rejects({ "acme/deploy": { ...github, issuer: "vercel" } })
+    }),
+  Layer.empty,
+)
+
+const access = TEST_ACCESS
+const grant = access.grants["amp-dev-twilio"]
+const rejectsAccess = (value: unknown) =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(decodeAccess(value))
+    expect(error._tag).toBe("SchemaError")
+  })
+
+effect(
+  "a valid access configuration decodes",
+  () => Effect.asVoid(decodeAccess(access)),
+  Layer.empty,
+)
+
+effect(
+  "environment IDs are unique, and every grant names a configured environment by a valid ID",
+  () =>
+    Effect.gen(function* () {
+      yield* rejectsAccess({
+        ...access,
+        environments: { ...access.environments, "webapp/qa": { id: "env_webappstaging1" } },
+      })
+      yield* rejectsAccess({ ...access, grants: { qa: { ...grant, environment: "webapp/qa" } } })
+      for (const id of ["Upper", "-lead", "has space", "policy:acme/sync"]) {
+        yield* rejectsAccess({ ...access, grants: { [id]: grant } })
+      }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a production environment must be protected",
+  () =>
+    Effect.gen(function* () {
+      const environments = { "webapp/production": { id: "env_webappprod1" } }
+      yield* rejectsAccess({ environments, grants: {} })
+      yield* rejectsAccess({
+        environments: { "webapp/production": { id: "env_webappprod1", protected: false } },
+        grants: {},
+      })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a grant needs a note, a known permission and valid names, and nothing unknown",
+  () =>
+    Effect.gen(function* () {
+      const { note: _, ...withoutNote } = grant
+      for (const bad of [
+        withoutNote,
+        { ...grant, note: "" },
+        { ...grant, permission: "write" },
+        { ...grant, names: [] },
+        { ...grant, names: ["lower"] },
+        { ...grant, name: ["TWILIO_SID"] },
+        { ...grant, id: "amp-dev-twilio" },
+        { ...grant, principal: { ...grant.principal, claims: { user_id: "u" } } },
+      ]) {
+        yield* rejectsAccess({ ...access, grants: { bad } })
+      }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a grant expires at a full UTC instant, never a local time or an impossible date",
+  () =>
+    Effect.gen(function* () {
+      for (const expires of [
+        "2027-03-31",
+        "2027-03-31T00:00:00",
+        "2027-03-31T00:00:00+11:00",
+        "2027-02-30T00:00:00Z",
+        "2027-13-01T00:00:00Z",
+      ]) {
+        yield* rejectsAccess({ ...access, grants: { g: { ...grant, expires } } })
+      }
+      yield* decodeAccess({
+        ...access,
+        grants: { g: { ...grant, expires: "2027-03-31T13:00:00.000Z" } },
+      })
     }),
   Layer.empty,
 )

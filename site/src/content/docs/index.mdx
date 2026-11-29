@@ -22,18 +22,19 @@ Actions jobs.
    a GitHub Actions job it uses the job's OIDC token.
 2. Portona checks the token's signature, issuer, audience and expiry, and records it so it can't be
    used again.
-3. It finds the policy for the requested bundle. The token must come from the policy's issuer, and
-   every claim the policy names must match exactly: the user and project for Amp, or the repository,
-   branch, environment, workflow and event for GitHub Actions.
-4. It decrypts the bundle's secrets, writes an audit row, and returns them.
+3. It finds the grants to the requested environment that the token matches. The token must come
+   from each grant's issuer, and every claim the grant names must match exactly: the user and
+   project for Amp, or the repository, branch, environment, workflow and event for GitHub Actions.
+   The grants must allow every secret named.
+4. It decrypts only those secrets, writes an audit row, and returns them.
 5. `broker-run` runs your command with only the secrets you named in its environment.
 
-Policies live in code in your deployment repository, and change only through a reviewed commit and
+Environments and grants live in code in your deployment repository, and change only through a reviewed commit and
 a deploy. Secret values are set on the admin page and are never shown again.
 
 ## Where to go next
 
 - [Deploying your own](/deploying/): set up a deployment repository.
-- [Using a bundle](/using-a-bundle/): run a command with secrets from an orb.
+- [Using an environment](/using-a-bundle/): run a command with secrets in an orb or GitHub Actions.
 - [Architecture and security](/architecture-and-security/): every part, flow and safeguard.
 - [Changelog](/changelog/): what changed in each release.

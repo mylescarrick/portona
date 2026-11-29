@@ -15,12 +15,14 @@ import type { RefusalReason } from "../src/refusal"
 import { Db, deleteExpiredJtis, setSecret } from "../src/store"
 import { Jwks } from "../src/token"
 import { effect, TEST_START } from "./effect"
-import { Policies } from "../src/policies"
+import { Access, loadAccess } from "../src/policies"
 import {
   AUDIENCE,
+  GRAPH_EXPIRES,
   githubClaims,
   sign,
   signHs256,
+  TEST_ACCESS,
   TEST_POLICIES,
   TestJwks,
   unsigned,
@@ -32,7 +34,7 @@ const { db } = await startMiniflare()
 const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const layer = Layer.mergeAll(
   Layer.succeed(Db, db),
-  Layer.succeed(Policies, TEST_POLICIES),
+  Layer.effect(Access, loadAccess(TEST_POLICIES, TEST_ACCESS)),
   TestJwks,
   Layer.effect(
     MasterKeys,
@@ -40,22 +42,25 @@ const layer = Layer.mergeAll(
   ),
 )
 
+const SEEDS = [
+  ["acme/sync", "EMDASH_TOKEN", "emdash-1"],
+  ["acme/sync", "OTHER", "other-1"],
+  ["acme/deploy", "DEPLOY_KEY", "deploy-1"],
+  ["webapp/staging", "TWILIO_SID", "sid-s"],
+  ["webapp/staging", "TWILIO_TOKEN", "token-s"],
+  ["webapp/staging", "GRAPH_CLIENT_SECRET", "graph-s"],
+  ["webapp/staging", "DB_URL", "db-s"],
+  ["webapp/staging", "STRIPE_KEY", "stripe-s"],
+  ["webapp/production", "DEPLOY_KEY", "deploy-p"],
+  // Also in webapp/staging, where Amp's test principal is granted it.
+  ["webapp/production", "TWILIO_SID", "sid-p"],
+  ["webapp/production", "STRIPE_KEY", "stripe-p"],
+] as const
+
 await Effect.runPromise(
-  Effect.gen(function* () {
-    yield* setSecret({
-      bundle: "acme/sync",
-      name: "EMDASH_TOKEN",
-      value: "emdash-1",
-      actor: "seed",
-    })
-    yield* setSecret({ bundle: "acme/sync", name: "OTHER", value: "other-1", actor: "seed" })
-    yield* setSecret({
-      bundle: "acme/deploy",
-      name: "DEPLOY_KEY",
-      value: "deploy-1",
-      actor: "seed",
-    })
-  }).pipe(Effect.provide(layer)),
+  Effect.forEach(SEEDS, ([bundle, name, value]) =>
+    setSecret({ bundle, name, value, actor: "seed" }),
+  ).pipe(Effect.provide(layer)),
 )
 
 const lastAudit = () =>
@@ -86,7 +91,9 @@ const UNSIGNED: ReadonlyArray<RefusalReason> = [
 const expectRefused = (token: string, reason: RefusalReason, outcome: string = reason) =>
   Effect.gen(function* () {
     const before = yield* auditCount()
-    const error = yield* Effect.flip(exchange({ token, bundle: "acme/sync", audience: AUDIENCE }))
+    const error = yield* Effect.flip(
+      exchange({ token, environment: "acme/sync", audience: AUDIENCE }),
+    )
     expect(error).toMatchObject({ _tag: "Refused", reason })
     if (UNSIGNED.includes(reason)) {
       expect(yield* auditCount()).toBe(before)
@@ -111,7 +118,7 @@ describe("exchange", () => {
       Effect.gen(function* () {
         const result = yield* exchange({
           token: yield* mint(),
-          bundle: "acme/sync",
+          environment: "acme/sync",
           audience: AUDIENCE,
         })
         expect(result).toEqual({
@@ -133,7 +140,7 @@ describe("exchange", () => {
       Effect.gen(function* () {
         const token = yield* mint()
         yield* TestClock.adjust(Duration.seconds(60 + 50))
-        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
+        yield* exchange({ token, environment: "acme/sync", audience: AUDIENCE })
       }),
     layer,
   )
@@ -145,7 +152,7 @@ describe("exchange", () => {
         const now = Math.floor((yield* Clock.currentTimeMillis) / 1000)
         yield* exchange({
           token: yield* mint({ exp: now + 3600 }),
-          bundle: "acme/sync",
+          environment: "acme/sync",
           audience: AUDIENCE,
         })
       }),
@@ -302,7 +309,7 @@ describe("exchange refuses", () => {
     () =>
       Effect.gen(function* () {
         const token = yield* mint()
-        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
+        yield* exchange({ token, environment: "acme/sync", audience: AUDIENCE })
         yield* expectRefused(token, "replayed_jti")
       }),
     layer,
@@ -315,7 +322,7 @@ describe("exchange refuses", () => {
         // "constructor" is a key every object inherits; it must not count as a bundle.
         for (const bundle of ["acme/nope", "constructor"]) {
           const error = yield* Effect.flip(
-            exchange({ token: yield* mint(), bundle, audience: AUDIENCE }),
+            exchange({ token: yield* mint(), environment: bundle, audience: AUDIENCE }),
           )
           expect(error).toMatchObject({ _tag: "Refused", reason: "unknown_bundle" })
           expect(yield* lastAudit()).toMatchObject({ outcome: "unknown_bundle", names: "[]" })
@@ -332,7 +339,7 @@ describe("replay protection", () => {
       Effect.gen(function* () {
         const token = yield* mint()
         const error = yield* Effect.flip(
-          exchange({ token, bundle: "acme/deploy", audience: AUDIENCE }),
+          exchange({ token, environment: "acme/deploy", audience: AUDIENCE }),
         )
         expect(error).toMatchObject({ _tag: "Refused", reason: "policy_mismatch" })
         yield* expectRefused(token, "replayed_jti")
@@ -356,7 +363,7 @@ describe("replay protection", () => {
       () =>
         Effect.gen(function* () {
           const exit = yield* Effect.exit(
-            exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+            exchange({ token: yield* mint(), environment: "acme/sync", audience: AUDIENCE }),
           ).pipe(Effect.provideService(Db, failingInserts(table)))
           expect(exit._tag).toBe("Failure")
         }),
@@ -369,7 +376,7 @@ describe("replay protection", () => {
     () =>
       Effect.gen(function* () {
         const token = yield* mint()
-        yield* exchange({ token, bundle: "acme/sync", audience: AUDIENCE })
+        yield* exchange({ token, environment: "acme/sync", audience: AUDIENCE })
         // Past exp but inside the skew: the token would still verify.
         yield* TestClock.adjust(Duration.seconds(60 + 30))
         yield* deleteExpiredJtis()
@@ -391,7 +398,9 @@ describe("replay protection", () => {
     () =>
       Effect.gen(function* () {
         const token = yield* mint()
-        const attempt = Effect.exit(exchange({ token, bundle: "acme/sync", audience: AUDIENCE }))
+        const attempt = Effect.exit(
+          exchange({ token, environment: "acme/sync", audience: AUDIENCE }),
+        )
         const results = yield* Effect.all([attempt, attempt], { concurrency: 2 })
         expect(results.map((r) => r._tag).sort()).toEqual(["Failure", "Success"])
       }),
@@ -410,7 +419,7 @@ describe("GitHub Actions", () => {
   const refusedFor = (bundle: string, token: string, reason: RefusalReason, outcome: string) =>
     Effect.gen(function* () {
       const before = yield* auditCount()
-      const error = yield* Effect.flip(exchange({ token, bundle, audience: AUDIENCE }))
+      const error = yield* Effect.flip(exchange({ token, environment: bundle, audience: AUDIENCE }))
       expect(error).toMatchObject({ _tag: "Refused", reason })
       expect(yield* auditCount()).toBe(before + 1)
       expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
@@ -425,7 +434,7 @@ describe("GitHub Actions", () => {
     () =>
       Effect.gen(function* () {
         const token = yield* mintGitHub()
-        const result = yield* exchange({ token, bundle: "acme/deploy", audience: AUDIENCE })
+        const result = yield* exchange({ token, environment: "acme/deploy", audience: AUDIENCE })
         expect(result.secrets).toEqual({ DEPLOY_KEY: "deploy-1" })
         expect(yield* lastAudit()).toMatchObject({
           actor: "repo:acme/webapp:environment:staging",
@@ -516,11 +525,227 @@ describe("GitHub Actions", () => {
         const jti = crypto.randomUUID()
         const amp = yield* mint({ jti })
         const github = yield* mintGitHub({ jti })
-        yield* exchange({ token: amp, bundle: "acme/sync", audience: AUDIENCE })
-        yield* exchange({ token: github, bundle: "acme/deploy", audience: AUDIENCE })
+        yield* exchange({ token: amp, environment: "acme/sync", audience: AUDIENCE })
+        yield* exchange({ token: github, environment: "acme/deploy", audience: AUDIENCE })
         // Unprefixed, so a Worker rolled back to v0.2.3 still refuses a replay.
         expect(yield* usedJti(jti)).toEqual({ hit: 1 })
         yield* refusedFor("acme/deploy", github, "replayed_jti", "replayed_jti")
+      }),
+    layer,
+  )
+})
+
+describe("grants", () => {
+  const ask = (environment: string, names?: ReadonlyArray<string>, token?: Effect.Effect<string>) =>
+    Effect.gen(function* () {
+      return yield* exchange({
+        token: yield* token ?? mint(),
+        environment,
+        names,
+        audience: AUDIENCE,
+      })
+    })
+  const lastExchange = () =>
+    Effect.promise(() =>
+      db
+        .prepare(
+          "select outcome, names, environment_id, issuer, grant_ids from audit order by id desc limit 1",
+        )
+        .first<Record<string, string | null>>(),
+    )
+  const refused = (
+    outcome: string,
+    environment: string,
+    names?: ReadonlyArray<string>,
+    token?: Effect.Effect<string>,
+  ) =>
+    Effect.gen(function* () {
+      const before = yield* auditCount()
+      const error = yield* Effect.flip(ask(environment, names, token))
+      expect(error).toMatchObject({ _tag: "Refused" })
+      expect(yield* auditCount()).toBe(before + 1)
+      // A refusal records the names asked for, and no grant.
+      expect(yield* lastExchange()).toMatchObject({
+        outcome,
+        names: JSON.stringify(names ?? []),
+        grant_ids: null,
+      })
+    })
+  const mintGitHub = (overrides: Record<string, unknown> = {}) =>
+    Effect.gen(function* () {
+      const claims = { ...githubClaims(yield* Clock.currentTimeMillis), ...overrides }
+      return yield* Effect.promise(() => sign(claims))
+    })
+
+  effect(
+    "returns only the names asked for, recording the environment, issuer and grant",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ask("webapp/staging", ["TWILIO_TOKEN", "TWILIO_SID"])
+        expect(result.secrets).toEqual({ TWILIO_SID: "sid-s", TWILIO_TOKEN: "token-s" })
+        expect(yield* lastExchange()).toMatchObject({
+          outcome: "ok",
+          names: '["TWILIO_SID","TWILIO_TOKEN"]',
+          environment_id: "env_webappstaging1",
+          issuer: "amp",
+          grant_ids: '["amp-dev-twilio"]',
+        })
+      }),
+    layer,
+  )
+
+  effect(
+    "adds up separate grants, recording each one used",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ask("webapp/staging", ["TWILIO_SID", "GRAPH_CLIENT_SECRET"])
+        expect(Object.keys(result.secrets).sort()).toEqual(["GRAPH_CLIENT_SECRET", "TWILIO_SID"])
+        expect(yield* lastExchange()).toMatchObject({
+          grant_ids: '["amp-dev-twilio","amp-dev-graph"]',
+        })
+      }),
+    layer,
+  )
+
+  effect(
+    "refuses the whole request when one name is not granted",
+    () => refused("name_not_granted:STRIPE_KEY", "webapp/staging", ["TWILIO_SID", "STRIPE_KEY"]),
+    layer,
+  )
+
+  effect(
+    "never widens narrowed grants to the whole environment",
+    () => refused("names_required", "webapp/staging"),
+    layer,
+  )
+
+  effect(
+    "refuses a granted name with no secret, before decrypting anything",
+    () =>
+      Effect.gen(function* () {
+        // A ciphertext that cannot decrypt: if anything were decrypted first,
+        // this would fail as DecryptFailed instead of a refusal.
+        const corrupt = (iv: Uint8Array) =>
+          Effect.promise(() =>
+            db
+              .prepare(
+                "update secrets set iv = ? where bundle = 'webapp/staging' and name = 'TWILIO_SID'",
+              )
+              .bind(iv)
+              .run(),
+          )
+        const saved = yield* Effect.promise(() =>
+          db
+            .prepare(
+              "select iv from secrets where bundle = 'webapp/staging' and name = 'TWILIO_SID'",
+            )
+            .first<{ iv: ArrayBuffer }>(),
+        )
+        yield* corrupt(new Uint8Array(12))
+        yield* refused("name_missing:TWILIO_FROM", "webapp/staging", [
+          "TWILIO_SID",
+          "TWILIO_FROM",
+        ]).pipe(Effect.ensuring(corrupt(new Uint8Array(saved!.iv))))
+      }),
+    layer,
+  )
+
+  effect(
+    "an expired grant admits nothing, and a live one is unaffected by it",
+    () =>
+      Effect.gen(function* () {
+        yield* refused("name_not_granted:DB_URL", "webapp/staging", ["DB_URL"])
+        yield* ask("webapp/staging", ["TWILIO_SID"])
+      }),
+    layer,
+  )
+
+  effect(
+    "a grant admits until the instant it expires, and nothing from then",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(GRAPH_EXPIRES) - 1000)
+        yield* ask("webapp/staging", ["GRAPH_CLIENT_SECRET"])
+        yield* TestClock.setTime(Date.parse(GRAPH_EXPIRES))
+        yield* refused("name_not_granted:GRAPH_CLIENT_SECRET", "webapp/staging", [
+          "GRAPH_CLIENT_SECRET",
+        ])
+      }),
+    layer,
+  )
+
+  effect(
+    "an environment-wide grant returns every secret, or only those named",
+    () =>
+      Effect.gen(function* () {
+        const all = yield* ask("webapp/staging", undefined, mintGitHub())
+        expect(Object.keys(all.secrets)).toEqual([
+          "DB_URL",
+          "GRAPH_CLIENT_SECRET",
+          "STRIPE_KEY",
+          "TWILIO_SID",
+          "TWILIO_TOKEN",
+        ])
+        const some = yield* ask("webapp/staging", ["STRIPE_KEY"], mintGitHub())
+        expect(some.secrets).toEqual({ STRIPE_KEY: "stripe-s" })
+        expect(yield* lastExchange()).toMatchObject({
+          issuer: "github-actions",
+          grant_ids: '["gh-webapp-staging"]',
+        })
+      }),
+    layer,
+  )
+
+  effect(
+    "production: only its own principal, only its granted names",
+    () =>
+      Effect.gen(function* () {
+        const prod = () => mintGitHub({ environment: "production" })
+        const result = yield* ask("webapp/production", ["DEPLOY_KEY"], prod())
+        expect(result.secrets).toEqual({ DEPLOY_KEY: "deploy-p" })
+        yield* refused("names_required", "webapp/production", undefined, prod())
+        yield* refused("name_not_granted:STRIPE_KEY", "webapp/production", ["STRIPE_KEY"], prod())
+        // The staging job matches neither production grant.
+        yield* refused("policy_mismatch", "webapp/production", ["DEPLOY_KEY"], mintGitHub())
+        // Amp's only production grant has expired.
+        yield* refused("grant_expired:amp-prod-incident", "webapp/production", ["DEPLOY_KEY"])
+      }),
+    layer,
+  )
+
+  effect(
+    "a grant to one environment never reaches another",
+    () =>
+      Effect.gen(function* () {
+        // Amp may fetch TWILIO_SID from staging; production's TWILIO_SID is
+        // another secret, and Amp's only production grant has expired.
+        yield* refused("grant_expired:amp-prod-incident", "webapp/production", ["TWILIO_SID"])
+        // The staging job may fetch all of staging, and nothing of production.
+        yield* refused("policy_mismatch", "webapp/production", undefined, mintGitHub())
+        // A staging fetch returns staging's value, never production's.
+        const staging = yield* ask("webapp/staging", ["TWILIO_SID"])
+        expect(staging.secrets).toEqual({ TWILIO_SID: "sid-s" })
+      }),
+    layer,
+  )
+
+  effect(
+    "an environment no grant names is refused",
+    () => refused("no_grant", "webapp/preview"),
+    layer,
+  )
+
+  effect(
+    "names work for a PORTONA_POLICIES bundle, under its policy's grant",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* ask("acme/sync", ["OTHER"])
+        expect(result.secrets).toEqual({ OTHER: "other-1" })
+        expect(yield* lastExchange()).toMatchObject({
+          environment_id: null,
+          grant_ids: '["policy:acme/sync"]',
+        })
+        yield* refused("name_missing:NOPE", "acme/sync", ["OTHER", "NOPE"])
       }),
     layer,
   )
@@ -540,7 +765,7 @@ for (const [name, getKey] of [
       Effect.gen(function* () {
         const before = yield* auditCount()
         const error = yield* Effect.flip(
-          exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+          exchange({ token: yield* mint(), environment: "acme/sync", audience: AUDIENCE }),
         ).pipe(Effect.provideService(Jwks, () => getKey))
         expect(error._tag).toBe("JwksUnavailable")
         expect(yield* auditCount()).toBe(before)
@@ -569,7 +794,7 @@ effect(
       )
       yield* copy("EMDASH_TOKEN", "OTHER")
       const error = yield* Effect.flip(
-        exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+        exchange({ token: yield* mint(), environment: "acme/sync", audience: AUDIENCE }),
       ).pipe(
         Effect.ensuring(
           Effect.promise(() =>

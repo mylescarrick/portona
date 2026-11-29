@@ -1,10 +1,20 @@
 import { Cause, Effect, Layer, Schema } from "effect"
 import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
-import { BundleName, decodeAdminConfig } from "./config"
+import { BundleName, decodeAdminConfig, SecretName } from "./config"
 import { MasterKeys, MAX_VALUE_BYTES } from "./crypto"
 import { inMaintenance, json, readCapped, servicesFor, type PortonaEnv } from "./http"
-import { Policies, policyFor } from "./policies"
-import { deleteSecret, listAudit, listSecrets, reencryptSecrets, setSecret } from "./store"
+import { Access, environmentFor } from "./policies"
+import {
+  deleteFederation,
+  deleteSecret,
+  listAudit,
+  listFederations,
+  listSecrets,
+  reencryptSecrets,
+  setDetails,
+  setFederation,
+  setSecret,
+} from "./store"
 
 // Every path that is not public (see src/server.ts), which includes /admin.
 // Cloudflare Access guards /admin, and this handler verifies Access's token
@@ -12,10 +22,31 @@ import { deleteSecret, listAudit, listSecrets, reencryptSecrets, setSecret } fro
 // /admin/api that the page calls. There are no TanStack server functions;
 // src/server.ts refuses /_serverFn.
 
-// Secrets become environment variables, so their names must be valid ones.
-export const SecretName = Schema.String.check(Schema.isPattern(/^[A-Z_][A-Z0-9_]{0,127}$/))
 const SetRequest = Schema.Struct({ bundle: BundleName, name: SecretName, value: Schema.String })
 const DeleteRequest = Schema.Struct({ bundle: BundleName, name: SecretName })
+// Inventory text: never a value, so it is shown in full.
+const Text = (max: number) =>
+  Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max)))
+const DetailsRequest = Schema.Struct({
+  bundle: BundleName,
+  name: SecretName,
+  owner: Text(200),
+  // The date it should be rotated by.
+  expires_at: Schema.NullOr(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
+  notes: Text(2000),
+})
+const FederationName = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/))
+const FederationRequest = Schema.Struct({
+  bundle: BundleName,
+  name: FederationName,
+  provider: Schema.Literals(["entra", "aws", "gcp", "other"]),
+  issuer: Schema.String.check(Schema.isPattern(/^https:\/\/\S{1,200}$/)),
+  subject: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+  reference: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+  owner: Text(200),
+  verified: Schema.Boolean,
+})
+const DeleteFederationRequest = Schema.Struct({ bundle: BundleName, name: FederationName })
 // A value of MAX_VALUE_BYTES, JSON-escaped, fits with room to spare.
 const MAX_BODY_BYTES = 8 * MAX_VALUE_BYTES
 const AUDIT_PAGE_SIZE = 50
@@ -82,23 +113,41 @@ export const handleAdmin = (
     ),
   )
 
+// New secrets and federations go only into configured environments.
+const requireEnvironment = (bundle: string) =>
+  Effect.gen(function* () {
+    if (!environmentFor(yield* Access, bundle)) {
+      return yield* new HttpError({ status: 400, error: "unknown_bundle" })
+    }
+  })
+
 const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: string, env: AdminEnv) {
   switch (`${request.method} ${url.pathname}`) {
     case "GET /admin/api/bundles": {
-      const policies = yield* Policies
+      const access = yield* Access
       const { current } = yield* MasterKeys
       const secrets = yield* listSecrets()
-      const bundles = [...new Set([...Object.keys(policies), ...secrets.map((s) => s.bundle)])]
+      const federations = yield* listFederations()
+      const bundles = new Set([
+        ...Object.keys(access.environments),
+        ...secrets.map((s) => s.bundle),
+        ...federations.map((f) => f.bundle),
+      ])
       return json(200, {
         admin,
         keyId: current.id,
         maintenance: inMaintenance(env),
-        bundles: bundles.sort().map((bundle) => ({
-          bundle,
-          // false for rows left behind by a bundle no longer in the policies
-          configured: policyFor(policies, bundle) !== undefined,
-          secrets: secrets.filter((s) => s.bundle === bundle),
-        })),
+        bundles: [...bundles].sort().map((bundle) => {
+          const environment = environmentFor(access, bundle)
+          return {
+            bundle,
+            // undefined for rows left behind by an environment no longer configured
+            environment,
+            grants: access.grants.filter((g) => g.environment === bundle),
+            secrets: secrets.filter((s) => s.bundle === bundle),
+            federations: federations.filter((f) => f.bundle === bundle),
+          }
+        }),
       })
     }
     case "GET /admin/api/audit": {
@@ -107,9 +156,7 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     }
     case "POST /admin/api/set": {
       const body = yield* readBody(request, SetRequest)
-      if (!policyFor(yield* Policies, body.bundle)) {
-        return yield* new HttpError({ status: 400, error: "unknown_bundle" })
-      }
+      yield* requireEnvironment(body.bundle)
       const result = yield* setSecret({ ...body, actor: admin }).pipe(
         Effect.catchTags({
           ValueTooLarge: () => Effect.fail(new HttpError({ status: 413, error: "too_large" })),
@@ -121,6 +168,22 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     case "POST /admin/api/delete": {
       const body = yield* readBody(request, DeleteRequest)
       const { deleted } = yield* deleteSecret({ ...body, actor: admin })
+      return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
+    }
+    case "POST /admin/api/details": {
+      const body = yield* readBody(request, DetailsRequest)
+      const { updated } = yield* setDetails({ ...body, actor: admin })
+      return updated ? json(200, { updated }) : json(404, { error: "not_found" })
+    }
+    case "POST /admin/api/federation": {
+      const body = yield* readBody(request, FederationRequest)
+      yield* requireEnvironment(body.bundle)
+      yield* setFederation({ ...body, actor: admin })
+      return json(200, { saved: true })
+    }
+    case "POST /admin/api/federation/delete": {
+      const body = yield* readBody(request, DeleteFederationRequest)
+      const { deleted } = yield* deleteFederation({ ...body, actor: admin })
       return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
     }
     case "POST /admin/api/reencrypt":

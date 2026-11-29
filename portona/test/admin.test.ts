@@ -13,7 +13,7 @@ import { handleAdmin } from "../src/admin"
 import type { AdminConfig } from "../src/config"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
-import { TEST_POLICIES } from "./issuer"
+import { TEST_ACCESS, TEST_POLICIES } from "./issuer"
 import { capturingLogs } from "./logs"
 import { startMiniflare } from "./miniflare"
 
@@ -60,6 +60,7 @@ const env = {
   DB: db,
   BROKER_MASTER_KEY: masterKey,
   PORTONA_POLICIES: TEST_POLICIES,
+  PORTONA_ACCESS: TEST_ACCESS,
   PORTONA_ADMIN: ADMIN_CONFIG,
 } as unknown as Env
 
@@ -206,21 +207,126 @@ describe("admin API", () => {
       .bind(name)
       .first()
 
-  test("lists bundles with names and versions, never values", async () => {
+  test("lists environments with their grants, secrets and federations, never values", async () => {
     const { text } = await call({})
     expect(text).not.toContain("emdash-1")
     const { bundles } = JSON.parse(text) as { bundles: Array<Record<string, unknown>> }
-    // Other tests add secrets to acme/sync, so check only the seeded one.
-    expect(bundles).toEqual([
-      { bundle: "acme/deploy", configured: true, secrets: [] },
-      {
-        bundle: "acme/sync",
-        configured: true,
-        secrets: expect.arrayContaining([
-          expect.objectContaining({ name: "EMDASH_TOKEN", version: 1, updated_by: "seed" }),
-        ]),
-      },
+    expect(bundles.map((b) => b.bundle)).toEqual([
+      "acme/deploy",
+      "acme/sync",
+      "webapp/preview",
+      "webapp/production",
+      "webapp/staging",
     ])
+    expect(bundles[1]).toEqual({
+      bundle: "acme/sync",
+      environment: { id: null, protected: false },
+      grants: [
+        expect.objectContaining({ id: "policy:acme/sync", principal: TEST_POLICIES["acme/sync"] }),
+      ],
+      // Other tests add secrets to acme/sync, so check only the seeded one.
+      secrets: expect.arrayContaining([
+        expect.objectContaining({
+          name: "EMDASH_TOKEN",
+          version: 1,
+          updated_by: "seed",
+          owner: null,
+          expires_at: null,
+          notes: null,
+        }),
+      ]) as unknown,
+      federations: [],
+    })
+    expect(bundles[3]).toMatchObject({
+      environment: { id: "env_webappprod1", protected: true },
+      grants: [{ id: "gh-webapp-prod", names: ["DEPLOY_KEY"] }, { id: "amp-prod-incident" }],
+    })
+  })
+
+  test("sets a secret's owner, rotation date and notes, and refuses invalid ones", async () => {
+    // Its own secret, so the listing test still sees EMDASH_TOKEN without details.
+    await call({
+      path: "/admin/api/set",
+      body: { bundle: "acme/sync", name: "DETAILED", value: "v" },
+    })
+    const details = (body: Record<string, unknown>) =>
+      call({
+        path: "/admin/api/details",
+        body: {
+          bundle: "acme/sync",
+          name: "DETAILED",
+          owner: null,
+          expires_at: null,
+          notes: null,
+          ...body,
+        },
+      })
+    expect(
+      (
+        await details({
+          owner: "Myles",
+          expires_at: "2027-06-30",
+          notes: "Issued in EmDash settings",
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      await db
+        .prepare("select owner, expires_at, notes from secrets where name = 'DETAILED'")
+        .first(),
+    ).toEqual({ owner: "Myles", expires_at: "2027-06-30", notes: "Issued in EmDash settings" })
+    const { text } = await call({ path: "/admin/api/audit" })
+    expect((JSON.parse(text) as { entries: Array<unknown> }).entries[0]).toMatchObject({
+      action: "details",
+      names: ["DETAILED"],
+    })
+    for (const bad of [{ expires_at: "30/06/2027" }, { owner: "" }, { notes: "x".repeat(2001) }]) {
+      expect((await details(bad)).status).toBe(400)
+    }
+    expect((await details({ name: "NO_SUCH_SECRET" })).status).toBe(404)
+  })
+
+  test("records federations in configured environments, and deletes them once", async () => {
+    const federation = {
+      bundle: "webapp/production",
+      name: "entra-graph",
+      provider: "entra",
+      issuer: "https://token.actions.githubusercontent.com",
+      subject: "repo:acme/webapp:environment:production",
+      reference: "Entra app 00000000-0000-0000-0000-000000000000",
+      owner: null,
+      verified: true,
+    }
+    const save = (body: Record<string, unknown>) =>
+      call({ path: "/admin/api/federation", body: { ...federation, ...body } })
+    expect((await save({})).status).toBe(200)
+    const listed = async () => {
+      const { bundles } = JSON.parse((await call({})).text) as {
+        bundles: Array<{ bundle: string; federations: Array<Record<string, unknown>> }>
+      }
+      return bundles.find((b) => b.bundle === "webapp/production")!.federations
+    }
+    expect(await listed()).toMatchObject([
+      { name: "entra-graph", updated_by: ADMIN, verified_at: expect.any(String) as unknown },
+    ])
+    // Saving again without verifying clears the stamp.
+    expect((await save({ verified: false })).status).toBe(200)
+    expect((await listed())[0]).toMatchObject({ verified_at: null })
+    expect(await save({ bundle: "acme/other" })).toEqual({
+      status: 400,
+      text: '{"error":"unknown_bundle"}',
+    })
+    for (const bad of [{ provider: "okta" }, { issuer: "http://example.com" }, { name: "Entra" }]) {
+      expect((await save(bad)).status).toBe(400)
+    }
+    const del = () =>
+      call({
+        path: "/admin/api/federation/delete",
+        body: { bundle: "webapp/production", name: "entra-graph" },
+      })
+    expect((await del()).status).toBe(200)
+    expect((await del()).status).toBe(404)
+    expect(await listed()).toEqual([])
   })
 
   test("sets a secret as the next version, recorded against the admin", async () => {

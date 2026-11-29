@@ -86,6 +86,10 @@ describe("POST /v1/exchange", () => {
       await post({ token: await mint(), body: JSON.stringify({ bundle: "acme/missing" }) }),
       await post({ token: await mint({ project_id: "another-project" }) }),
       await post({ token: await mint({ aud: "urn:portona:other" }) }),
+      await post({
+        token: await mint(),
+        body: JSON.stringify({ environment: "acme/sync", names: ["EMDASH_TOKEN", "MISSING"] }),
+      }),
       await post({ token: await sign(validClaims(Date.now()), { key: "other" }) }),
     ]
     for (const refusal of refusals) {
@@ -95,6 +99,16 @@ describe("POST /v1/exchange", () => {
         body: '{"error":"refused"}',
       })
     }
+  })
+
+  test("accepts 64 names of the longest allowed length, as broker-run may send", async () => {
+    const longest = Array.from({ length: 64 }, (_, i) => `N${i}`.padEnd(128, "X"))
+    const response = await post({
+      token: await mint(),
+      body: JSON.stringify({ environment: "acme/sync", names: longest }),
+    })
+    // Decoded and refused as missing names, not rejected as too large.
+    expect(response.status).toBe(403)
   })
 
   test("writes exactly one audit row per attempt with a signed token", async () => {
@@ -111,6 +125,28 @@ describe("POST /v1/exchange", () => {
       { request: { token: "not-a-jwt" }, status: 401 },
       { request: { token, body: "{" }, status: 400 },
       { request: { token, body: JSON.stringify({ bundle: "../etc" }) }, status: 400 },
+      // Exactly one of environment and bundle.
+      { request: { token, body: JSON.stringify({}) }, status: 400 },
+      {
+        request: { token, body: JSON.stringify({ environment: "acme/sync", bundle: "acme/sync" }) },
+        status: 400,
+      },
+      // One to 64 environment variable names.
+      { request: { token, body: JSON.stringify({ bundle: "acme/sync", names: [] }) }, status: 400 },
+      {
+        request: { token, body: JSON.stringify({ bundle: "acme/sync", names: ["lower"] }) },
+        status: 400,
+      },
+      {
+        request: {
+          token,
+          body: JSON.stringify({
+            bundle: "acme/sync",
+            names: Array.from({ length: 65 }, (_, i) => `N${i}`),
+          }),
+        },
+        status: 400,
+      },
       {
         request: { token, body: JSON.stringify({ bundle: "a/b", x: "y".repeat(MAX_BODY_BYTES) }) },
         status: 413,
@@ -136,10 +172,10 @@ describe("POST /v1/exchange", () => {
   test("caps the body in bytes, also when it arrives without a length", async () => {
     const token = await mint()
     // Fewer characters than the cap, more bytes.
-    const multibyte = JSON.stringify({ bundle: "acme/sync", x: "é".repeat(600) })
+    const multibyte = JSON.stringify({ bundle: "acme/sync", x: "é".repeat(MAX_BODY_BYTES / 2) })
     expect(multibyte.length).toBeLessThan(MAX_BODY_BYTES)
-    // 1,200 bytes, 600 characters.
-    const chunk = new TextEncoder().encode("é".repeat(300))
+    // Twice, a little over the cap in bytes, about half of it in characters.
+    const chunk = new TextEncoder().encode("é".repeat(MAX_BODY_BYTES / 4 + 1))
     const streamed = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(chunk)
@@ -226,15 +262,17 @@ describe("POST /v1/exchange", () => {
     })
   })
 
-  test("invalid policies fail every exchange closed, without detail", async () => {
-    const broken = {
-      ...env,
-      PORTONA_POLICIES: { "acme/sync": { issuer: "amp" } },
-    } as unknown as Env
-    expect(await post({ token: await mint(), env: broken })).toEqual({
-      status: 500,
-      cacheControl: "no-store",
-      body: '{"error":"internal"}',
-    })
+  test("invalid access configuration fails every exchange closed, without detail", async () => {
+    const access = (environments: unknown, grants: unknown = []) => ({ environments, grants })
+    for (const broken of [
+      { PORTONA_POLICIES: { "acme/sync": { issuer: "amp" } } },
+      { PORTONA_ACCESS: access({ "acme/other": { id: "nope" } }) },
+      // acme/sync is in both bindings.
+      { PORTONA_ACCESS: access({ "acme/sync": { id: "env_acmesync1" } }) },
+    ]) {
+      expect(
+        await post({ token: await mint(), env: { ...env, ...broken } as unknown as Env }),
+      ).toEqual({ status: 500, cacheControl: "no-store", body: '{"error":"internal"}' })
+    }
   })
 })

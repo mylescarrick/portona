@@ -13,35 +13,38 @@ that was reviewed in git, and it stores those secrets only as ciphertext.
 
 <ArchitectureDiagram />
 
-| Part                  | Where it lives                                                           | What it holds or does                                                                                                                                                                                                          |
-| --------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `broker-run`          | In the workload's Amp orb or GitHub Actions job (`client/broker-run.ts`) | Mints a 60-second Amp token, or uses the job's GitHub OIDC token, exchanges it, then runs your command with only the secrets you named. Has no dependencies beyond Bun.                                                        |
-| Portona Worker        | Cloudflare Workers                                                       | `src/server.ts` routes requests. `src/http.ts` serves `/v1/exchange`, `src/admin.ts` serves the admin page and `/admin/api`, and `scheduled` runs the daily cron. TanStack Start renders pages; Effect holds the domain logic. |
-| D1 database           | Cloudflare                                                               | `secrets` (ciphertext only), `audit` and `used_jti`.                                                                                                                                                                           |
-| R2 bucket             | Cloudflare                                                               | `backups/YYYY-MM-DD.json`: the encrypted rows and the current key id, kept 90 days.                                                                                                                                            |
-| Worker bindings       | Cloudflare, set at deploy                                                | `BROKER_MASTER_KEY` (a secret), `BROKER_MASTER_KEY_PREVIOUS` (only during rotation), `PORTONA_POLICIES`, `PORTONA_ADMIN`, `BROKER_AUDIENCE`, `EXCHANGE_RATE_LIMIT` and `PORTONA_MAINTENANCE` (only during recovery).           |
-| Cloudflare Access     | In front of `/admin` and everything under it                             | Signs admins in.                                                                                                                                                                                                               |
-| Workload identity     | ampcode.com and GitHub Actions                                           | Issue the tokens and publish the keys (JWKS) that sign them.                                                                                                                                                                   |
-| `portona` repository  | Public                                                                   | The generic engine. A `v*` tag builds `portona-<version>.tgz`, which holds the prebuilt Worker, migrations, `portona-assemble`, `broker-run` and `portona-restore`.                                                            |
-| Deployment repository | Yours, usually private                                                   | `policies.ts`, plus `cloudflare.config.ts` with the account, names, audiences, D1, R2 and Access settings. It pins a release by URL, and its lockfile records the tarball's hash.                                              |
+| Part                  | Where it lives                                                           | What it holds or does                                                                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `broker-run`          | In the workload's Amp orb or GitHub Actions job (`client/broker-run.ts`) | Mints a 60-second Amp token, or uses the job's GitHub OIDC token, exchanges it, then runs your command with only the secrets you named. Has no dependencies beyond Bun.                                                                |
+| Portona Worker        | Cloudflare Workers                                                       | `src/server.ts` routes requests. `src/http.ts` serves `/v1/exchange`, `src/admin.ts` serves the admin page and `/admin/api`, and `scheduled` runs the daily cron. TanStack Start renders pages; Effect holds the domain logic.         |
+| D1 database           | Cloudflare                                                               | `secrets` (ciphertext, with owner, rotate-by date and notes), `federations`, `audit` and `used_jti`.                                                                                                                                   |
+| R2 bucket             | Cloudflare                                                               | `backups/YYYY-MM-DD.json`: the encrypted rows with their details, the federations and the current key id, kept 90 days.                                                                                                                |
+| Worker bindings       | Cloudflare, set at deploy                                                | `BROKER_MASTER_KEY` (a secret), `BROKER_MASTER_KEY_PREVIOUS` (only during rotation), `PORTONA_ACCESS`, `PORTONA_POLICIES`, `PORTONA_ADMIN`, `BROKER_AUDIENCE`, `EXCHANGE_RATE_LIMIT` and `PORTONA_MAINTENANCE` (only during recovery). |
+| Cloudflare Access     | In front of `/admin` and everything under it                             | Signs admins in.                                                                                                                                                                                                                       |
+| Workload identity     | ampcode.com and GitHub Actions                                           | Issue the tokens and publish the keys (JWKS) that sign them.                                                                                                                                                                           |
+| `portona` repository  | Public                                                                   | The generic engine. A `v*` tag builds `portona-<version>.tgz`, which holds the prebuilt Worker, migrations, `portona-assemble`, `broker-run` and `portona-restore`.                                                                    |
+| Deployment repository | Yours, usually private                                                   | `access.ts` or `policies.ts`, plus `cloudflare.config.ts` with the account, names, audiences, D1, R2 and Access settings. It pins a release by URL, and its lockfile records the tarball's hash.                                       |
 
 ## Flows
 
 ### Exchange: token in, secrets out
 
-1. A workload runs `broker-run --bundle outlearn/sync --env EMDASH_TOKEN,… -- <command>`.
+1. A workload runs `broker-run --environment webapp/staging --env TWILIO_AUTH_TOKEN,… -- <command>`.
    `broker-run` refuses a `BROKER_URL` that isn't `https` (loopback excepted) and any name that isn't
    an environment variable name.
 2. In an Amp orb it mints a token with
    `amp orb id-token --audience <this deployment's audience> --subject-scope project --ttl-seconds 60`.
    In a GitHub Actions job with `id-token: write`, it requests the job's OIDC token for that audience.
-3. It sends `POST /v1/exchange` with the token as a bearer and `{"bundle": "outlearn/sync"}` as the
-   body. A redirect is an error, so the token can't be forwarded elsewhere.
+3. It sends `POST /v1/exchange` with the token as a bearer and
+   `{"bundle": "webapp/staging", "names": ["TWILIO_AUTH_TOKEN", …]}` as the body (`bundle` is the
+   older name for `environment`, accepted by every version). A redirect is an error, so the token
+   can't be forwarded elsewhere.
 4. The Worker runs its cheap checks before touching D1:
    - maintenance on: 503;
    - more than 30 requests a minute from one IP: 429;
    - no bearer token: 401;
-   - a body over 1 KB, or one that doesn't decode to a valid bundle name: 413 or 400.
+   - a body over 16 KB, or one that doesn't decode: exactly one of `environment` and `bundle`, and
+     at most 64 environment variable names: 413 or 400.
 5. It verifies the token: signed with RS256 by a key in its issuer's JWKS (Amp or GitHub Actions);
    this deployment's audience; not expired, allowing 60 seconds of clock skew; a lifetime of at most
    one hour; `jti` and `sub` present. GitHub tokens from reusable workflows are refused here. A token
@@ -49,10 +52,14 @@ that was reviewed in git, and it stores those secrets only as ciphertext.
    never a pass.
 6. It records the token's `jti` in `used_jti`. The primary key makes a second use fail, even when two
    requests race. The row is kept until the token's expiry plus the skew.
-7. It looks up the bundle's policy. The token must come from the policy's issuer, and every claim
-   the policy names must match exactly (see [Policies](/policies/)). An unknown bundle and a mismatch get the same 403.
-8. It decrypts each secret in the bundle and writes an `ok` audit row listing the names. It returns
-   `{secrets, expiresAt}` with `Cache-Control: no-store`.
+7. It collects the environment's grants whose principal the token matches exactly and which haven't
+   expired; they add up. Each requested name must be allowed by one of them and must exist; with no
+   names, one must cover the whole environment. Otherwise the whole request is refused before
+   anything is decrypted. An unknown environment, a mismatch, an ungranted name and a missing name
+   all get the same 403 (see [Environments and grants](/policies/)).
+8. It decrypts only the allowed secrets and writes an `ok` audit row with their names, the
+   environment's ID, the issuer and the grants used. It returns `{secrets, expiresAt}` with
+   `Cache-Control: no-store`.
 9. `broker-run` checks every `--env` name has a non-empty value, and stops if one is missing. It
    starts the command with only those names added, forwards signals and passes the exit code
    through. It never prints the values or writes them to disk.
@@ -66,7 +73,7 @@ that was reviewed in git, and it stores those secrets only as ciphertext.
    allowlist.
 3. Changes also need an `X-Broker-Request: 1` header and a same-origin `Origin`, and maintenance must
    be off.
-4. Setting a secret needs a bundle that a policy names, a name shaped like an environment variable,
+4. Setting a secret needs a configured environment, a name shaped like an environment variable,
    and a value of at most 16 KB. The write is a compare-and-swap on the version. Its audit row, with
    the admin's email as actor, commits in the same batch.
 5. Values are typed into password fields and never sent back: the API returns names, versions, key

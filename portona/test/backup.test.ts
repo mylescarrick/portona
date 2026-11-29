@@ -3,8 +3,9 @@ import { Effect, Layer } from "effect"
 import { join } from "node:path"
 import { backupSecrets, Backups, BACKUP_RETENTION_DAYS, deleteOldBackups } from "../src/backup"
 import { decrypt, importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, loadBundle, setSecret } from "../src/store"
+import { Db, listFederations, loadBundle, setDetails, setFederation, setSecret } from "../src/store"
 import { effect, TEST_START } from "./effect"
+import { FIXTURE_KEYS } from "./fixtures/keys"
 import { startMiniflare } from "./miniflare"
 
 const restoreCli = join(import.meta.dir, "../bin/portona-restore.ts")
@@ -14,6 +15,7 @@ const restoreCli = join(import.meta.dir, "../bin/portona-restore.ts")
 
 const source = await startMiniflare()
 const target = await startMiniflare()
+const frozenTarget = await startMiniflare()
 
 const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const oldKey = await Effect.runPromise(importMasterKey(randomKey()))
@@ -41,6 +43,25 @@ effect(
       const { key, secrets } = yield* Effect.gen(function* () {
         yield* set("acme/sync", "NEW_TOKEN", "new-plaintext ✓")
         yield* set("acme/other", "TOKEN", "third-plaintext")
+        yield* setDetails({
+          bundle: "acme/sync",
+          name: "NEW_TOKEN",
+          owner: "Ops",
+          expires_at: "2027-06-30",
+          notes: "Issued in the provider's settings",
+          actor: "admin@acme.test",
+        })
+        yield* setFederation({
+          bundle: "acme/other",
+          name: "entra-graph",
+          provider: "entra",
+          issuer: "https://token.actions.githubusercontent.com",
+          subject: "repo:acme/webapp:environment:production",
+          reference: "Entra app 0000",
+          owner: null,
+          verified: true,
+          actor: "admin@acme.test",
+        })
         return yield* backupSecrets()
       }).pipe(Effect.provide(sourceWith({ current: newKey, previous: oldKey })))
 
@@ -57,6 +78,8 @@ effect(
       const cli = Bun.spawnSync(["bun", restoreCli, file])
       expect(cli.exitCode).toBe(0)
       const batch = JSON.parse(cli.stdout.toString()) as Array<{ sql: string; params: string[] }>
+      // `cf d1 query --batch` takes string parameters only.
+      expect(batch.flatMap((q) => q.params).every((p) => typeof p === "string")).toBe(true)
       yield* Effect.promise(() =>
         target.db.batch(batch.map((q) => target.db.prepare(q.sql).bind(...q.params))),
       )
@@ -82,6 +105,30 @@ effect(
         "acme/sync/OLD_TOKEN@1": "old-plaintext",
         "acme/other/TOKEN@1": "third-plaintext",
       })
+      // Inventory restores too, with nulls kept as nulls.
+      const details = yield* Effect.promise(() =>
+        target.db
+          .prepare("select name, owner, expires_at, notes from secrets where bundle = 'acme/sync'")
+          .all(),
+      )
+      expect(details.results).toEqual([
+        {
+          name: "NEW_TOKEN",
+          owner: "Ops",
+          expires_at: "2027-06-30",
+          notes: "Issued in the provider's settings",
+        },
+        { name: "OLD_TOKEN", owner: null, expires_at: null, notes: null },
+      ])
+      const federations = yield* listFederations().pipe(Effect.provideService(Db, target.db))
+      expect(federations).toMatchObject([
+        {
+          bundle: "acme/other",
+          name: "entra-graph",
+          owner: null,
+          verified_at: new Date(TEST_START).toISOString(),
+        },
+      ])
       const audit = yield* Effect.promise(() =>
         target.db.prepare("select actor, action, names from audit").all(),
       )
@@ -89,7 +136,12 @@ effect(
         {
           actor: "restore",
           action: "restore",
-          names: JSON.stringify(["acme/other/TOKEN", "acme/sync/NEW_TOKEN", "acme/sync/OLD_TOKEN"]),
+          names: JSON.stringify([
+            "acme/other/TOKEN",
+            "acme/sync/NEW_TOKEN",
+            "acme/sync/OLD_TOKEN",
+            "federation:acme/other/entra-graph",
+          ]),
         },
       ])
     }),
@@ -126,6 +178,46 @@ effect(
       const cli = Bun.spawnSync(["bun", restoreCli, file])
       expect(cli.exitCode).toBe(1)
       expect(cli.stdout.toString()).toBe("")
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a backup v0.3 wrote restores into today's schema and decrypts",
+  () =>
+    Effect.gen(function* () {
+      // Written by v0.3.0's own code and frozen: today's writer can't vouch
+      // for what older releases wrote.
+      const fixture = join(import.meta.dir, "fixtures/backup-v0.3.0.json")
+      const cli = Bun.spawnSync(["bun", restoreCli, fixture])
+      expect(cli.exitCode).toBe(0)
+      const batch = JSON.parse(cli.stdout.toString()) as Array<{ sql: string; params: string[] }>
+      const { db } = frozenTarget
+      yield* Effect.promise(() => db.batch(batch.map((q) => db.prepare(q.sql).bind(...q.params))))
+
+      const keys = {
+        current: yield* importMasterKey(FIXTURE_KEYS.current),
+        previous: yield* importMasterKey(FIXTURE_KEYS.previous),
+      }
+      const restored = yield* Effect.gen(function* () {
+        const values: Record<string, string> = {}
+        for (const bundle of ["acme/sync", "acme/deploy"]) {
+          for (const row of yield* loadBundle(bundle)) {
+            values[`${bundle}/${row.name}@${row.version}`] = yield* decrypt(row, row)
+          }
+        }
+        return values
+      }).pipe(Effect.provide(Layer.merge(Layer.succeed(Db, db), Layer.succeed(MasterKeys, keys))))
+      expect(restored).toEqual({
+        "acme/deploy/DEPLOY_KEY@1": "deploy-plaintext",
+        "acme/sync/EMDASH_TOKEN@2": "emdash-v2 ✓",
+        "acme/sync/OLD_TOKEN@1": "old-plaintext",
+      })
+      // v0.3 recorded no details, and they restore as none rather than "".
+      const details = yield* Effect.promise(() =>
+        db.prepare("select distinct owner, expires_at, notes from secrets").all(),
+      )
+      expect(details.results).toEqual([{ owner: null, expires_at: null, notes: null }])
     }),
   Layer.empty,
 )

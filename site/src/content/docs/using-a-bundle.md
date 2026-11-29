@@ -1,20 +1,20 @@
 ---
-title: Using a bundle
-description: Run a command in an Amp orb or a GitHub Actions job with secrets from a Portona bundle.
+title: Using an environment
+description: Run a command in an Amp orb or a GitHub Actions job with secrets from a Portona environment.
 ---
 
-`broker-run` mints a workload token, fetches the bundle and runs a command with the named secrets in
-its environment. In an Amp orb it mints a 60-second Amp token; in a GitHub Actions job it uses the
+`broker-run` mints a workload token, fetches the named secrets from an environment and runs a
+command with them in its environment. In an Amp orb it mints a 60-second Amp token; in a GitHub Actions job it uses the
 job's OIDC token. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
-secret.
+secret. `--bundle` is the older name for `--environment`.
 
 ```sh
-bunx broker-run --bundle outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
+bunx broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
 ```
 
 ## In GitHub Actions
 
-The job needs `id-token: write`, and the environment its bundle's policy pins:
+The job needs `id-token: write`, and the GitHub environment its grant pins:
 
 ```yaml
 jobs:
@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bunx broker-run --bundle outlearn/deploy --env DEPLOY_KEY -- ./scripts/deploy.sh
+      - run: bunx broker-run --environment webapp/production --env DEPLOY_KEY -- ./scripts/deploy.sh
         env:
           BROKER_URL: https://portona.example.workers.dev
           BROKER_AUDIENCE: urn:portona:example
@@ -38,9 +38,11 @@ only for jobs with `id-token: write`.
 
 ## What it guarantees
 
-- **Only the names you ask for.** Only the names given with `--env` are passed to the command, and
-  the run stops if the bundle lacks any of them. A bundle can't set `PATH` or anything else you
-  didn't ask for.
+- **Only the names you ask for.** `broker-run` asks Portona for exactly the `--env` names, so a grant
+  narrowed to some names works, and Portona refuses the whole request if any name isn't granted or
+  has no secret. Only those names are passed to the command: an environment can't set `PATH` or
+  anything else you didn't ask for. With a Portona older than 0.4, which returns the whole
+  environment, the same filter applies.
 - **Nothing printed or written.** It never prints values or Portona's replies, and never writes them
   to disk.
 - **No forwarding.** It refuses redirects, so the token can't be sent anywhere but `BROKER_URL`. It
@@ -54,8 +56,7 @@ only for jobs with `id-token: write`.
 Once delivered, the command and anything it starts can read, print or send the values elsewhere. Run
 only trusted commands, and don't log their environment.
 
-Anyone who can run code as the policy's user in the policy's project can mint a token and fetch the
-bundle. Amp policies pin the user and project, not a specific thread or command. GitHub policies pin
+Anyone who can run code as the grant's user in the grant's project can mint a token and fetch what
+it allows. Amp grants pin the user and project, not a specific thread or command. GitHub grants pin
 the workflow file, so anyone who can push that file to the pinned branch can change what it does
-with the secrets. Keep each bundle to the
-secrets one job needs.
+with the secrets. Narrow each grant to the names one job needs.

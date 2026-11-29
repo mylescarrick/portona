@@ -38,15 +38,16 @@ access policies and Cloudflare settings. A deployment repository needs:
   `https://github.com/mylescarrick/portona/releases/download/v0.1.0/portona-0.1.0.tgz`
 - `cloudflare.config.ts` with the Worker's name, `DB` (D1), `BACKUPS` (R2), `BROKER_AUDIENCE`,
   `BROKER_MASTER_KEY: bindings.secret()`, `EXCHANGE_RATE_LIMIT: bindings.rateLimit(...)`, and
-  `PORTONA_POLICIES: bindings.json(policies)`
-- `policies.ts`, typed with `import type { Policies } from "portona/config"`
+  `PORTONA_ACCESS: bindings.json(access)` or `PORTONA_POLICIES: bindings.json(policies)`
+- `access.ts` typed with `import type { Access } from "portona/config"`, or `policies.ts` typed with
+  `Policies` (see the docs' Environments and grants)
 - Optionally `PORTONA_ADMIN: bindings.json({ teamDomain, audience, emails } satisfies AdminConfig)`
   to turn on the admin pages (see below)
 
 Then:
 
 ```sh
-bunx portona-assemble [--mode staging]   # validates policies, writes .cloudflare/output
+bunx portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
 bunx cf deploy --prebuilt
 ```
 
@@ -126,18 +127,19 @@ Finish each rotation before starting the next, so rows are never under more than
    says how many remain on an older key. Repeat until none remain.
 4. Archive the old key by id (see above), then remove `BROKER_MASTER_KEY_PREVIOUS` and deploy.
 
-## Using a bundle
+## Using an environment
 
-In an Amp orb, `broker-run` mints a 60-second token, fetches the bundle and runs a command with the
-named secrets in its environment. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
+In an Amp orb or a GitHub Actions job, `broker-run` mints a token, fetches the named secrets and runs
+a command with them in its environment. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
 secret.
 
 ```sh
-bunx broker-run --bundle outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
+bunx broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
 ```
 
-Only the names given with `--env` are passed to the command, and the run stops if the bundle lacks
-any of them, so a bundle cannot set `PATH` or anything else you didn't ask for. It refuses redirects
+Portona returns only the `--env` names, refusing the request if any isn't granted or has no secret,
+and only those names are passed to the command, so an environment cannot set `PATH` or anything
+else you didn't ask for. It refuses redirects
 and never prints values or Portona's replies. `client/broker-run.ts` has no dependencies beyond Bun,
 so it can also be copied into a repository.
 

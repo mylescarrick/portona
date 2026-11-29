@@ -1,13 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router"
 import {
+  BadgeCheck,
   BookOpen,
   Boxes,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   CircleUser,
   DoorOpen,
   Info,
   KeyRound,
+  Link2,
+  NotebookPen,
   Package,
   Pencil,
   Plus,
@@ -31,6 +35,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogClose,
@@ -40,6 +45,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -58,15 +69,25 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
+import type { Grant } from "@/config"
 import { cn } from "@/lib/utils"
-import type { AuditRow, SecretInfo } from "@/store"
+import type { AuditRow, Federation, SecretInfo } from "@/store"
 
 // The admin page renders in the browser and calls the JSON API in
 // src/admin.ts, which checks every request. It never receives a secret's
 // value; it only sends new ones. Design: .agents/skills/designing-portona-ui.
 export const Route = createFileRoute("/admin/")({ ssr: false, component: Admin })
 
-type Bundle = { bundle: string; configured: boolean; secrets: Array<SecretInfo> }
+// One environment: configured (with an ID unless it comes from
+// PORTONA_POLICIES), or rows left behind by one no longer configured.
+type Bundle = {
+  bundle: string
+  environment?: { id: string | null; protected: boolean }
+  grants: Array<Grant>
+  secrets: Array<SecretInfo>
+  federations: Array<Federation>
+}
 type Bundles = { admin: string; keyId: string; maintenance: boolean; bundles: Array<Bundle> }
 type View = "bundles" | "audit" | "keys"
 type Notice = { ok: boolean; text: string }
@@ -75,7 +96,7 @@ const AUDIT_PAGE_SIZE = 50
 const DOCS_URL = "https://github.com/mylescarrick/portona#admin-pages"
 
 const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
-  { view: "bundles", label: "Bundles", icon: Boxes },
+  { view: "bundles", label: "Environments", icon: Boxes },
   { view: "audit", label: "Audit log", icon: ScrollText },
   { view: "keys", label: "Master key", icon: KeyRound },
 ]
@@ -111,6 +132,8 @@ function Admin() {
   const [notice, setNotice] = useState<Notice>()
   // The secret form's target: a bundle to add to, plus a name when replacing one.
   const [adding, setAdding] = useState<{ bundle: string; name?: string }>()
+  const [describing, setDescribing] = useState<SecretInfo>()
+  const [federating, setFederating] = useState<string>()
   const [loadedAt, setLoadedAt] = useState<Date>()
   const [refreshing, setRefreshing] = useState(false)
 
@@ -150,7 +173,7 @@ function Admin() {
     )
   }
 
-  const configured = data.bundles.filter((b) => b.configured).map((b) => b.bundle)
+  const configured = data.bundles.filter((b) => b.environment).map((b) => b.bundle)
   const current = NAV.find((n) => n.view === view)!
 
   return (
@@ -273,9 +296,30 @@ function Admin() {
               data={data}
               audit={audit}
               onAdd={(bundle, name) => setAdding({ bundle, name })}
+              onDescribe={setDescribing}
+              onFederate={setFederating}
               onShowKeys={() => setView("keys")}
               onDelete={(bundle, name) =>
                 act(`Deleted ${name} from ${bundle}`, () => call("delete", { bundle, name }))
+              }
+              onVerify={(f) =>
+                act(`Marked ${f.name} verified`, () =>
+                  call("federation", {
+                    bundle: f.bundle,
+                    name: f.name,
+                    provider: f.provider,
+                    issuer: f.issuer,
+                    subject: f.subject,
+                    reference: f.reference,
+                    owner: f.owner,
+                    verified: true,
+                  }),
+                )
+              }
+              onDeleteFederation={(bundle, name) =>
+                act(`Deleted ${name} from ${bundle}`, () =>
+                  call("federation/delete", { bundle, name }),
+                )
               }
             />
           )}
@@ -313,6 +357,22 @@ function Admin() {
         onClose={() => setAdding(undefined)}
         onSave={(bundle, name, value) =>
           act(`Saved ${name} in ${bundle}`, () => call("set", { bundle, name, value }))
+        }
+      />
+      <DetailsDialog
+        secret={describing}
+        onClose={() => setDescribing(undefined)}
+        onSave={(details) =>
+          act(`Saved details of ${details.name}`, () => call("details", details))
+        }
+      />
+      <FederationDialog
+        bundle={federating}
+        onClose={() => setFederating(undefined)}
+        onSave={(federation) =>
+          act(`Recorded ${federation.name} in ${federation.bundle}`, () =>
+            call("federation", federation),
+          )
         }
       />
     </div>
@@ -380,33 +440,41 @@ function BundlesView({
   data,
   audit,
   onAdd,
+  onDescribe,
+  onFederate,
   onDelete,
+  onVerify,
+  onDeleteFederation,
   onShowKeys,
 }: {
   data: Bundles
   audit: Array<AuditRow>
   onAdd: (bundle: string, name?: string) => void
+  onDescribe: (secret: SecretInfo) => void
+  onFederate: (bundle: string) => void
   onDelete: (bundle: string, name: string) => Promise<void>
+  onVerify: (federation: Federation) => Promise<void>
+  onDeleteFederation: (bundle: string, name: string) => Promise<void>
   onShowKeys: () => void
 }) {
   const secrets = data.bundles.flatMap((b) => b.secrets)
   const stale = secrets.filter((s) => s.key_id !== data.keyId)
-  const unconfigured = data.bundles.filter((b) => !b.configured).length
+  const unconfigured = data.bundles.filter((b) => !b.environment).length
   const exchanges = audit.filter((row) => row.action === "exchange")
   const granted = exchanges.filter((row) => row.outcome === "ok").length
 
   return (
     <>
       <PageHeader
-        title="Bundles"
-        description="The secrets each bundle hands to the workloads its policy admits."
+        title="Environments"
+        description="The secrets each environment hands to the workloads its grants admit, and the providers it federates with instead."
       />
       <Card className="gap-0 py-0">
         <div className="grid grid-cols-4 divide-x">
           <Stat
-            label="Bundles"
+            label="Environments"
             value={data.bundles.length}
-            detail={unconfigured ? `${unconfigured} not in policies` : "All in policies"}
+            detail={unconfigured ? `${unconfigured} not configured` : "All configured"}
           />
           <Stat label="Secrets" value={secrets.length} detail="Values never shown" />
           <Stat label="Granted" value={granted} detail="Recent exchanges" />
@@ -436,105 +504,312 @@ function BundlesView({
         </div>
       </Card>
 
-      {data.bundles.map(({ bundle, configured, secrets: rows }) => (
-        <Card key={bundle} className="gap-0 py-0">
-          <div className="flex items-center justify-between gap-4 px-5 py-4">
-            <div className="flex items-center gap-3">
-              <IconTile icon={Package} tone={configured ? "neutral" : "warning"} />
-              <div>
-                <div className="font-mono font-medium">{bundle}</div>
-                <div className="text-muted-foreground">
-                  {rows.length} {rows.length === 1 ? "secret" : "secrets"}
-                  {!configured && (
-                    <span className="ml-2 rounded-sm bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
-                      Not in policies
-                    </span>
-                  )}
+      {data.bundles.map(({ bundle, environment, grants, secrets: rows, federations }) => {
+        const configured = environment !== undefined
+        return (
+          <Card key={bundle} className="gap-0 py-0">
+            <div className="flex items-center justify-between gap-4 px-5 py-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <IconTile icon={Package} tone={configured ? "neutral" : "warning"} />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-medium break-all">{bundle}</span>
+                    {environment?.protected && <StatusPill tone="info">Protected</StatusPill>}
+                  </div>
+                  <div className="text-muted-foreground">
+                    {rows.length} {rows.length === 1 ? "secret" : "secrets"}
+                    {environment?.id && (
+                      <span className="ml-2 hidden font-mono text-xs sm:inline">
+                        {environment.id}
+                      </span>
+                    )}
+                    {!configured && (
+                      <span className="ml-2 rounded-sm bg-warning/10 px-1.5 py-0.5 text-xs text-warning">
+                        Not configured
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
+              {configured && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm">
+                      <Plus data-icon="inline-start" />
+                      Add
+                      <ChevronDown data-icon="inline-end" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => onAdd(bundle)}>
+                      <KeyRound />
+                      Secret
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onFederate(bundle)}>
+                      <Link2 />
+                      Federation
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
-            {configured && (
-              <Button variant="outline" size="sm" onClick={() => onAdd(bundle)}>
-                <Plus data-icon="inline-start" />
-                Add secret
-              </Button>
-            )}
-          </div>
-          {rows.length === 0 ? (
-            <p className="border-t px-5 py-4 text-muted-foreground">
-              No secrets yet. Add one to start handing it out.
-            </p>
-          ) : (
-            <Table className="table-fixed">
-              <TableHeader className="border-t bg-muted/40">
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className={cn(headCell, "pl-5")}>Name</TableHead>
-                  <TableHead className={cn(headCell, "hidden w-24 sm:table-cell")}>
-                    Version
-                  </TableHead>
-                  <TableHead className={cn(headCell, "hidden w-36 sm:table-cell")}>Key</TableHead>
-                  <TableHead className={cn(headCell, "hidden w-64 sm:table-cell")}>
-                    Updated
-                  </TableHead>
-                  <TableHead className={cn(headCell, "w-20 pr-5 sm:w-24")} />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((s) => {
-                  const pill =
-                    s.key_id === data.keyId ? (
-                      <StatusPill tone="success">Current key</StatusPill>
-                    ) : (
-                      <StatusPill tone="warning">Older key</StatusPill>
-                    )
-                  return (
-                    <TableRow key={s.name} className="h-14">
-                      <TableCell className="pl-5 whitespace-normal sm:truncate">
-                        <div className="font-mono break-all sm:truncate">{s.name}</div>
-                        {/* On phones the other columns are hidden and their values stack here. */}
-                        <div className="mt-1 flex flex-col gap-1 sm:hidden">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs tabular-nums">v{s.version}</span>
-                            {pill}
+            {grants.length > 0 && <GrantList grants={grants} />}
+            {rows.length === 0 ? (
+              <p className="border-t px-5 py-4 text-muted-foreground">
+                No secrets yet. Add one to start handing it out.
+              </p>
+            ) : (
+              <Table className="table-fixed">
+                <TableHeader className="border-t bg-muted/40">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className={cn(headCell, "pl-5")}>Name</TableHead>
+                    <TableHead className={cn(headCell, "hidden w-24 sm:table-cell")}>
+                      Version
+                    </TableHead>
+                    <TableHead className={cn(headCell, "hidden w-36 sm:table-cell")}>Key</TableHead>
+                    <TableHead className={cn(headCell, "hidden w-64 sm:table-cell")}>
+                      Updated
+                    </TableHead>
+                    <TableHead className={cn(headCell, "w-28 pr-5 sm:w-32")} />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((s) => {
+                    const pill =
+                      s.key_id === data.keyId ? (
+                        <StatusPill tone="success">Current key</StatusPill>
+                      ) : (
+                        <StatusPill tone="warning">Older key</StatusPill>
+                      )
+                    return (
+                      <TableRow key={s.name} className="h-14">
+                        <TableCell className="pl-5 whitespace-normal sm:truncate">
+                          <div className="font-mono break-all sm:truncate">{s.name}</div>
+                          <SecretDetailsLine secret={s} />
+                          {/* On phones the other columns are hidden and their values stack here. */}
+                          <div className="mt-1 flex flex-col gap-1 sm:hidden">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs tabular-nums">v{s.version}</span>
+                              {pill}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              <span className="font-mono">{when(s.updated_at)}</span> by{" "}
+                              {s.updated_by}
+                            </div>
                           </div>
-                          <div className="text-xs text-muted-foreground">
-                            <span className="font-mono">{when(s.updated_at)}</span> by{" "}
-                            {s.updated_by}
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell className="hidden font-mono tabular-nums sm:table-cell">
-                        v{s.version}
-                      </TableCell>
-                      <TableCell className="hidden sm:table-cell">{pill}</TableCell>
-                      <TableCell className="hidden sm:table-cell">
-                        <div className="font-mono text-xs">{when(s.updated_at)}</div>
-                        <div className="text-muted-foreground">{s.updated_by}</div>
-                      </TableCell>
-                      <TableCell className="pr-5 text-right">
-                        <div className="flex justify-end gap-1">
-                          {configured && (
+                        </TableCell>
+                        <TableCell className="hidden font-mono tabular-nums sm:table-cell">
+                          v{s.version}
+                        </TableCell>
+                        <TableCell className="hidden sm:table-cell">{pill}</TableCell>
+                        <TableCell className="hidden sm:table-cell">
+                          <div className="font-mono text-xs">{when(s.updated_at)}</div>
+                          <div className="text-muted-foreground">{s.updated_by}</div>
+                        </TableCell>
+                        <TableCell className="pr-5 text-right">
+                          <div className="flex justify-end gap-1">
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              aria-label={`Replace ${s.name}`}
-                              onClick={() => onAdd(bundle, s.name)}
+                              aria-label={`Edit details of ${s.name}`}
+                              onClick={() => onDescribe(s)}
                             >
-                              <Pencil />
+                              <NotebookPen />
                             </Button>
-                          )}
-                          <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </Card>
-      ))}
+                            {configured && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Replace ${s.name}`}
+                                onClick={() => onAdd(bundle, s.name)}
+                              >
+                                <Pencil />
+                              </Button>
+                            )}
+                            <DeleteSecret bundle={bundle} name={s.name} onDelete={onDelete} />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            )}
+            {federations.length > 0 && (
+              <FederationList
+                federations={federations}
+                onVerify={onVerify}
+                onDelete={onDeleteFederation}
+              />
+            )}
+          </Card>
+        )
+      })}
     </>
+  )
+}
+
+const sectionLabel =
+  "border-t bg-muted/40 px-5 py-2 font-mono text-[11px] tracking-wide text-muted-foreground uppercase"
+
+// Who a grant admits, in words.
+const principalLabel = ({ issuer, claims }: Grant["principal"]) => {
+  if (issuer === "amp") return `Amp project ${claims.project_id}`
+  const c = claims as Record<string, string>
+  const [path = "", ref = ""] = (c.workflow_ref ?? "").split("@")
+  const repo = path.split("/.github/workflows/")[0]
+  return `GitHub ${repo}, ${path.split("/").pop()} on ${ref.replace("refs/heads/", "")}, environment ${c.environment}`
+}
+
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
+
+// Grants come from the deployment's configuration, so they are read-only here.
+function GrantList({ grants }: { grants: Array<Grant> }) {
+  const now = Date.now()
+  return (
+    <div>
+      <div className={sectionLabel}>Grants</div>
+      <ul className="divide-y border-t">
+        {grants.map((g) => (
+          <li
+            key={g.id}
+            className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+          >
+            <div className="min-w-0">
+              <div className="font-mono font-medium break-all">{g.id}</div>
+              <div className="text-muted-foreground">{principalLabel(g.principal)}</div>
+              <div className="text-xs text-muted-foreground">{g.note}</div>
+            </div>
+            <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
+              <span className="font-mono text-xs break-all sm:text-right">
+                {g.names ? g.names.join(", ") : "All secrets"}
+              </span>
+              {g.expires &&
+                (Date.parse(g.expires) <= now ? (
+                  <StatusPill tone="warning">Expired {day(g.expires)}</StatusPill>
+                ) : (
+                  <StatusPill tone="info">Until {day(g.expires)}</StatusPill>
+                ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+// Owner, rotation date and notes under a secret's name, when it has any.
+function SecretDetailsLine({ secret }: { secret: SecretInfo }) {
+  const { owner, expires_at, notes } = secret
+  if (!owner && !expires_at && !notes) return null
+  const daysLeft = expires_at
+    ? (Date.parse(`${expires_at}T00:00:00Z`) - Date.now()) / 86_400_000
+    : Infinity
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      {owner && <span>{owner}</span>}
+      {expires_at &&
+        (daysLeft < 0 ? (
+          <StatusPill tone="warning">Rotate overdue</StatusPill>
+        ) : daysLeft < 30 ? (
+          <StatusPill tone="warning">Rotate by {day(expires_at)}</StatusPill>
+        ) : (
+          <span className="font-mono">Rotate by {day(expires_at)}</span>
+        ))}
+      {notes && (
+        <span className="min-w-0 truncate" title={notes}>
+          {notes}
+        </span>
+      )}
+    </div>
+  )
+}
+
+const PROVIDERS: Record<string, string> = {
+  entra: "Microsoft Entra",
+  aws: "AWS",
+  gcp: "Google Cloud",
+  other: "Other",
+}
+
+// Providers that trust a workload's OIDC token directly, so no secret is stored.
+function FederationList({
+  federations,
+  onVerify,
+  onDelete,
+}: {
+  federations: Array<Federation>
+  onVerify: (federation: Federation) => Promise<void>
+  onDelete: (bundle: string, name: string) => Promise<void>
+}) {
+  return (
+    <div>
+      <div className={sectionLabel}>Federations</div>
+      <ul className="divide-y border-t">
+        {federations.map((f) => (
+          <li key={f.name} className="flex items-start justify-between gap-4 px-5 py-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <IconTile icon={Link2} />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-medium">{f.name}</span>
+                  <span className="text-muted-foreground">
+                    {PROVIDERS[f.provider] ?? f.provider}
+                  </span>
+                  {f.verified_at ? (
+                    <StatusPill tone="success">Verified {day(f.verified_at)}</StatusPill>
+                  ) : (
+                    <StatusPill tone="warning">Unverified</StatusPill>
+                  )}
+                </div>
+                <div className="font-mono text-xs break-all text-muted-foreground">{f.subject}</div>
+                <div className="text-xs break-words text-muted-foreground">
+                  {f.reference}
+                  {f.owner && <> · {f.owner}</>}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 gap-1">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Mark ${f.name} verified`}
+                title="Checked against the provider just now"
+                onClick={() => void onVerify(f)}
+              >
+                <BadgeCheck />
+              </Button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" aria-label={`Delete ${f.name}`}>
+                    <Trash2 />
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent size="sm">
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Delete {f.name}?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This removes Portona's record only. The provider keeps trusting the workload
+                      until you remove it there too.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      variant="destructive"
+                      onClick={() => void onDelete(f.bundle, f.name)}
+                    >
+                      Delete
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -626,12 +901,17 @@ function AuditView({ audit, onOlder }: { audit: Array<AuditRow>; onOlder: () => 
                   </TableCell>
                   <TableCell className="py-3 pr-5 pl-5 whitespace-normal sm:py-2 sm:pr-2 sm:pl-2">
                     <div>
-                      <span className="font-medium">{row.action}</span>{" "}
+                      <span className="font-medium">{row.action.replace("_", " ")}</span>{" "}
                       <span className="font-mono">{row.bundle}</span>
                     </div>
                     {row.names.length > 0 && (
                       <div className="font-mono text-xs break-all text-muted-foreground sm:break-normal">
                         {row.names.join(", ")}
+                      </div>
+                    )}
+                    {row.grant_ids && (
+                      <div className="text-xs text-muted-foreground">
+                        via <span className="font-mono">{row.grant_ids.join(", ")}</span>
                       </div>
                     )}
                     {/* On phones the other columns are hidden and their values stack here. */}
@@ -813,10 +1093,10 @@ function SetSecretDialog({
           {!replacing && (
             <>
               <div className="grid gap-2">
-                <Label htmlFor="secret-bundle">Bundle</Label>
+                <Label htmlFor="secret-bundle">Environment</Label>
                 <Select value={target} onValueChange={setTarget}>
                   <SelectTrigger id="secret-bundle" className="w-full font-mono">
-                    <SelectValue placeholder="Choose a bundle" />
+                    <SelectValue placeholder="Choose an environment" />
                   </SelectTrigger>
                   <SelectContent>
                     {bundles.map((b) => (
@@ -863,6 +1143,277 @@ function SetSecretDialog({
             </DialogClose>
             <Button type="submit" disabled={saving || !target}>
               Save secret
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DetailsDialog({
+  secret,
+  onClose,
+  onSave,
+}: {
+  secret: SecretInfo | undefined
+  onClose: () => void
+  onSave: (details: {
+    bundle: string
+    name: string
+    owner: string | null
+    expires_at: string | null
+    notes: string | null
+  }) => Promise<void>
+}) {
+  const [owner, setOwner] = useState("")
+  const [expires, setExpires] = useState("")
+  const [notes, setNotes] = useState("")
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (secret) {
+      setOwner(secret.owner ?? "")
+      setExpires(secret.expires_at ?? "")
+      setNotes(secret.notes ?? "")
+    }
+  }, [secret])
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!secret) return
+    setSaving(true)
+    await onSave({
+      bundle: secret.bundle,
+      name: secret.name,
+      owner: owner.trim() || null,
+      expires_at: expires || null,
+      notes: notes.trim() || null,
+    })
+    setSaving(false)
+    onClose()
+  }
+
+  return (
+    <Dialog open={secret !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form onSubmit={(event) => void submit(event)} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>
+              Details of <span className="font-mono">{secret?.name}</span>
+            </DialogTitle>
+            <DialogDescription>
+              Who looks after it, when to rotate it, and where it comes from. Never the value.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            <Label htmlFor="details-owner">Owner</Label>
+            <Input
+              id="details-owner"
+              maxLength={200}
+              placeholder="Platform team"
+              value={owner}
+              onChange={(e) => setOwner(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="details-expires">Rotate by</Label>
+            <Input
+              id="details-expires"
+              type="date"
+              className="font-mono"
+              value={expires}
+              onChange={(e) => setExpires(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="details-notes">Notes</Label>
+            <Textarea
+              id="details-notes"
+              maxLength={2000}
+              placeholder="Issued in the provider's console under Settings → API keys"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={saving}>
+              Save details
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+
+function FederationDialog({
+  bundle,
+  onClose,
+  onSave,
+}: {
+  bundle: string | undefined
+  onClose: () => void
+  onSave: (federation: {
+    bundle: string
+    name: string
+    provider: string
+    issuer: string
+    subject: string
+    reference: string
+    owner: string | null
+    verified: boolean
+  }) => Promise<void>
+}) {
+  const [name, setName] = useState("")
+  const [provider, setProvider] = useState("entra")
+  const [issuer, setIssuer] = useState(GITHUB_ISSUER)
+  const [subject, setSubject] = useState("")
+  const [reference, setReference] = useState("")
+  const [owner, setOwner] = useState("")
+  const [verified, setVerified] = useState(false)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (bundle !== undefined) {
+      setName("")
+      setProvider("entra")
+      setIssuer(GITHUB_ISSUER)
+      setSubject("")
+      setReference("")
+      setOwner("")
+      setVerified(false)
+    }
+  }, [bundle])
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (bundle === undefined) return
+    setSaving(true)
+    await onSave({
+      bundle,
+      name,
+      provider,
+      issuer,
+      subject,
+      reference,
+      owner: owner.trim() || null,
+      verified,
+    })
+    setSaving(false)
+    onClose()
+  }
+
+  return (
+    <Dialog open={bundle !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <form onSubmit={(event) => void submit(event)} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle>Record a federation</DialogTitle>
+            <DialogDescription>
+              A provider that trusts a workload's token directly, so{" "}
+              <span className="font-mono">{bundle}</span> stores no secret for it. Portona keeps the
+              record; the provider enforces it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="federation-name">Name</Label>
+              <Input
+                id="federation-name"
+                placeholder="entra-graph"
+                pattern="[a-z0-9][a-z0-9\-]*"
+                title="Lowercase letters, digits and hyphens"
+                maxLength={63}
+                required
+                className="font-mono"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="federation-provider">Provider</Label>
+              <Select value={provider} onValueChange={setProvider}>
+                <SelectTrigger id="federation-provider" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(PROVIDERS).map(([value, label]) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="federation-issuer">Trusted issuer</Label>
+            <Input
+              id="federation-issuer"
+              type="url"
+              pattern="https://.*"
+              required
+              className="font-mono"
+              value={issuer}
+              onChange={(e) => setIssuer(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="federation-subject">Trusted subject</Label>
+            <Input
+              id="federation-subject"
+              placeholder="repo:acme@1001/webapp@2002:environment:production"
+              maxLength={400}
+              required
+              className="font-mono"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="federation-reference">Configured at</Label>
+            <Input
+              id="federation-reference"
+              placeholder="Entra app registration webapp-prod, tenant …"
+              maxLength={400}
+              required
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="federation-owner">Owner</Label>
+            <Input
+              id="federation-owner"
+              maxLength={200}
+              value={owner}
+              onChange={(e) => setOwner(e.target.value)}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="federation-verified"
+              checked={verified}
+              onCheckedChange={(checked) => setVerified(checked === true)}
+            />
+            <Label htmlFor="federation-verified" className="font-normal">
+              I checked this issuer and subject in the provider just now
+            </Label>
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" disabled={saving}>
+              Save federation
             </Button>
           </DialogFooter>
         </form>

@@ -13,7 +13,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { join } from "node:path"
 import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setSecret, writeAudit } from "../src/store"
+import { Db, setDetails, setFederation, setSecret, writeAudit } from "../src/store"
 import { applyMigrations } from "../test/miniflare"
 
 const out = join(import.meta.dir, "..", ".cloudflare/output/v1/workers/default")
@@ -56,6 +56,56 @@ const mf = new Miniflare({
           PORTONA_POLICIES: {
             type: "json",
             value: { "acme/sync": policy("project-sync"), "acme/deploy": policy("project-deploy") },
+          },
+          PORTONA_ACCESS: {
+            type: "json",
+            value: {
+              environments: {
+                "webapp/staging": { id: "env_3k9q2m7x1c" },
+                "webapp/production": { id: "env_8f2w6n4z0d", protected: true },
+              },
+              grants: {
+                "amp-webapp-twilio": {
+                  environment: "webapp/staging",
+                  principal: policy("project-webapp"),
+                  permission: "fetch",
+                  names: ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"],
+                  note: "Sends test SMS from orbs",
+                },
+                "amp-webapp-graph": {
+                  environment: "webapp/staging",
+                  principal: policy("project-webapp"),
+                  permission: "fetch",
+                  names: ["GRAPH_CLIENT_SECRET"],
+                  expires: "2027-01-31T00:00:00Z",
+                  note: "Until the Entra federation covers staging",
+                },
+                "gh-webapp-deploy": {
+                  environment: "webapp/production",
+                  principal: {
+                    issuer: "github-actions",
+                    claims: {
+                      repository_owner_id: "1001",
+                      repository_id: "2002",
+                      ref: "refs/heads/main",
+                      environment: "production",
+                      workflow_ref: "example/webapp/.github/workflows/deploy.yml@refs/heads/main",
+                      event_name: "push",
+                    },
+                  },
+                  permission: "fetch",
+                  names: ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"],
+                  note: "Pushes Twilio credentials into the production Worker on deploy",
+                },
+                "amp-incident-2026-11": {
+                  environment: "webapp/production",
+                  principal: policy("project-webapp"),
+                  permission: "fetch",
+                  expires: "2026-11-20T00:00:00Z",
+                  note: "Incident follow-up, now over",
+                },
+              },
+            },
           },
           PORTONA_ADMIN: {
             type: "json",
@@ -101,6 +151,60 @@ await seed(previousKey, "acme/sync", "STAGING_ACCESS_CLIENT_ID", "x")
 await seed(currentKey, "acme/sync", "EMDASH_TOKEN", "x")
 await seed(currentKey, "acme/sync", "EMDASH_TOKEN", "y")
 await seed(currentKey, "acme/retired", "OLD", "z")
+for (const bundle of ["webapp/staging", "webapp/production"]) {
+  for (const name of ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"]) {
+    await seed(currentKey, bundle, name, "x")
+  }
+}
+await seed(currentKey, "webapp/staging", "GRAPH_CLIENT_SECRET", "x")
+const run = <A, E>(effect: Effect.Effect<A, E, Db>) =>
+  Effect.runPromise(effect.pipe(Effect.provideService(Db, db as never)))
+await run(
+  setDetails({
+    bundle: "webapp/production",
+    name: "TWILIO_AUTH_TOKEN",
+    owner: "Platform team",
+    expires_at: "2027-05-31",
+    notes: "API key SK… in the Twilio console, scoped to Messaging",
+    actor: ADMIN,
+  }),
+)
+await run(
+  setDetails({
+    bundle: "webapp/staging",
+    name: "GRAPH_CLIENT_SECRET",
+    owner: "Platform team",
+    expires_at: "2026-12-10",
+    notes: "Entra app webapp-staging, Certificates & secrets",
+    actor: ADMIN,
+  }),
+)
+await run(
+  setFederation({
+    bundle: "webapp/production",
+    name: "entra-graph",
+    provider: "entra",
+    issuer: "https://token.actions.githubusercontent.com",
+    subject: "repo:example@1001/webapp@2002:environment:production",
+    reference: "Entra app webapp-prod, federated credential github-production",
+    owner: "Platform team",
+    verified: true,
+    actor: ADMIN,
+  }),
+)
+await run(
+  setFederation({
+    bundle: "webapp/staging",
+    name: "aws-uploads",
+    provider: "aws",
+    issuer: "https://token.actions.githubusercontent.com",
+    subject: "repo:example@1001/webapp@2002:environment:staging",
+    reference: "IAM role webapp-staging-uploads",
+    owner: null,
+    verified: false,
+    actor: ADMIN,
+  }),
+)
 for (const outcome of ["ok", "policy_mismatch:project_id", "replayed_jti"]) {
   await Effect.runPromise(
     writeAudit({
@@ -110,6 +214,7 @@ for (const outcome of ["ok", "policy_mismatch:project_id", "replayed_jti"]) {
       bundle: "acme/sync",
       names: outcome === "ok" ? ["EMDASH_TOKEN", "STAGING_ACCESS_CLIENT_ID"] : [],
       outcome,
+      grant_ids: outcome === "ok" ? ["policy:acme/sync"] : undefined,
     }).pipe(withKey(currentKey)),
   )
 }

@@ -3,8 +3,9 @@ title: Admin pages
 description: Turn on the admin pages behind Cloudflare Access to set secrets and read the audit log.
 ---
 
-`/admin` lists bundles (names, versions and who last changed them, never values), sets and deletes
-secrets, shows the audit log and re-encrypts secrets after a master key rotation.
+`/admin` lists environments with their grants, secrets (names, versions, who last changed them and
+their details, never values) and federations. It sets and deletes secrets, records details and
+federations, shows the audit log and re-encrypts secrets after a master key rotation.
 
 ## Turning them on
 
@@ -31,9 +32,21 @@ The Worker doesn't rely on Access alone:
 
 ## Setting secrets
 
-A secret needs a bundle that a policy names, a name shaped like an environment variable, and a value
+A secret needs a configured environment, a name shaped like an environment variable, and a value
 of at most 16 KB. Values are typed into password fields and never sent back. Each change is a
 compare-and-swap on the secret's version, and its audit row, with your email as the actor, commits
 in the same batch.
 
-Policies can't be changed from the admin page. They change only through a commit and a deploy.
+## Inventory
+
+- **Details.** Each secret can carry an owner, a date to rotate it by and notes, such as where it
+  was issued. The page flags a rotation date within 30 days or past. Details are never the value:
+  don't paste values into notes.
+- **Federations.** Where a provider trusts a workload's OIDC token directly (an Entra federated
+  credential, an AWS role trust policy, a Google workload identity pool), record it instead of
+  storing a secret: the provider, the issuer and subject it trusts, and where it's configured.
+  Mark it verified whenever you check the provider side; saving it again without that clears the
+  mark. Portona keeps the record; the provider enforces it.
+
+Every change is audited. Environments and grants can't be changed from the admin page. They change
+only through a commit and a deploy.

@@ -1,6 +1,6 @@
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose"
 import { Layer } from "effect"
-import type { Policies } from "../src/config"
+import type { Access, Policies } from "../src/config"
 import { AMP_ISSUER, GITHUB_ISSUER, Jwks } from "../src/token"
 
 // A stand-in for Amp's workload identity issuer. Tokens are real RS256 JWTs;
@@ -33,6 +33,71 @@ export const TEST_POLICIES = {
     },
   },
 } satisfies Policies
+
+const ampTest = TEST_POLICIES["acme/sync"]
+const githubStaging = TEST_POLICIES["acme/deploy"]
+
+// Environments and grants the tests run against, alongside TEST_POLICIES.
+// Amp's test principal holds two narrowed grants to webapp/staging, one
+// expiring at GRAPH_EXPIRES, and an expired one; GitHub's holds the whole of
+// webapp/staging.
+export const GRAPH_EXPIRES = "2026-12-01T00:00:00Z"
+export const TEST_ACCESS = {
+  environments: {
+    "webapp/staging": { id: "env_webappstaging1" },
+    "webapp/production": { id: "env_webappprod1", protected: true },
+    "webapp/preview": { id: "env_webapppreview1" },
+  },
+  grants: {
+    "amp-dev-twilio": {
+      environment: "webapp/staging",
+      principal: ampTest,
+      permission: "fetch",
+      // TWILIO_FROM is granted but has no secret.
+      names: ["TWILIO_SID", "TWILIO_TOKEN", "TWILIO_FROM"],
+      note: "Sends test SMS from orbs",
+    },
+    "amp-dev-graph": {
+      environment: "webapp/staging",
+      principal: ampTest,
+      permission: "fetch",
+      names: ["GRAPH_CLIENT_SECRET"],
+      expires: GRAPH_EXPIRES,
+      note: "Until Entra federation is set up",
+    },
+    "amp-dev-db": {
+      environment: "webapp/staging",
+      principal: ampTest,
+      permission: "fetch",
+      names: ["DB_URL"],
+      expires: "2026-11-27T00:00:00Z",
+      note: "Expired before the tests start",
+    },
+    "gh-webapp-staging": {
+      environment: "webapp/staging",
+      principal: githubStaging,
+      permission: "fetch",
+      note: "Deploys staging",
+    },
+    "gh-webapp-prod": {
+      environment: "webapp/production",
+      principal: {
+        issuer: "github-actions",
+        claims: { ...githubStaging.claims, environment: "production" },
+      },
+      permission: "fetch",
+      names: ["DEPLOY_KEY"],
+      note: "Deploys production",
+    },
+    "amp-prod-incident": {
+      environment: "webapp/production",
+      principal: ampTest,
+      permission: "fetch",
+      expires: "2026-11-27T00:00:00Z",
+      note: "An incident that is over",
+    },
+  },
+} satisfies Access
 
 // Claims of a GitHub Actions token the acme/deploy policy accepts, shaped as
 // GitHub mints them for a push to main in the staging environment.

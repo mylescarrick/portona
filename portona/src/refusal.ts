@@ -17,7 +17,19 @@ export const RefusalReason = Schema.Literals([
   "lifetime_too_long",
   "replayed_jti",
   "unknown_bundle",
+  // No grant names the environment.
+  "no_grant",
+  // The token matches no grant to the environment. The detail is the claim
+  // that failed, when the environment has one grant.
   "policy_mismatch",
+  // Every grant the token matches has expired. The detail is one's ID.
+  "grant_expired",
+  // No names were asked for, and no matching grant covers every secret.
+  "names_required",
+  // The detail is a name no matching grant covers.
+  "name_not_granted",
+  // The detail is a name the environment has no secret for.
+  "name_missing",
 ])
 export type RefusalReason = typeof RefusalReason.Type
 

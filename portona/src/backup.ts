@@ -1,10 +1,10 @@
 import { Clock, Context, Effect, Schema } from "effect"
 import { MasterKeys } from "./crypto"
-import { loadAllSecrets } from "./store"
+import { listFederations, loadAllSecrets } from "./store"
 
-// The daily backup: every secrets row as stored, still encrypted, written to
-// R2 as backups/YYYY-MM-DD.json. Restoring one needs the master keys whose
-// ids its rows carry.
+// The daily backup: every secrets row as stored, still encrypted, and every
+// federation, written to R2 as backups/YYYY-MM-DD.json. Restoring one needs
+// the master keys whose ids its rows carry.
 
 export class Backups extends Context.Service<Backups, R2Bucket>()("portona/Backups") {}
 
@@ -28,7 +28,28 @@ export const Backup = Schema.Struct({
       ciphertext: Hex,
       updated_at: Schema.String,
       updated_by: Schema.String,
+      // From 0.4. Absent in older backups, which restore with no details.
+      owner: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      expires_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      notes: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
+  ),
+  // From 0.4.
+  federations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        bundle: Schema.String,
+        name: Schema.String,
+        provider: Schema.String,
+        issuer: Schema.String,
+        subject: Schema.String,
+        reference: Schema.String,
+        owner: Schema.NullOr(Schema.String),
+        verified_at: Schema.NullOr(Schema.String),
+        updated_at: Schema.String,
+        updated_by: Schema.String,
+      }),
+    ),
   ),
 })
 export type Backup = typeof Backup.Type
@@ -46,6 +67,7 @@ export const backupSecrets = Effect.fnUntraced(function* () {
     created_at: createdAt,
     key_id: current.id,
     secrets: rows.map((row) => ({ ...row, iv: hex(row.iv), ciphertext: hex(row.ciphertext) })),
+    federations: yield* listFederations(),
   }
   const key = `${PREFIX}${createdAt.slice(0, 10)}.json`
   yield* Effect.promise(() =>
@@ -74,13 +96,16 @@ export const deleteOldBackups = Effect.fnUntraced(function* () {
 })
 
 // The D1 batch that loads a backup, for `cf d1 query <id> --batch @file`. It
-// runs as one transaction: each backed-up secret replaces any row of the same
-// bundle and name, other rows are left alone, and an audit row records the
-// restore.
+// runs as one transaction: each backed-up secret and federation replaces any
+// row of the same bundle and name, other rows are left alone, and an audit
+// row records the restore. Parameters are strings only, as `cf d1 query`
+// takes them, so a missing detail is sent as "" and stored as null; no
+// detail can be empty.
 export const restoreBatch = (backup: Backup, restoredAt: string, source: string) => [
   ...backup.secrets.map((row) => ({
-    sql: `insert or replace into secrets (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by)
-          values (?, ?, ?, ?, unhex(?), unhex(?), ?, ?)`,
+    sql: `insert or replace into secrets
+            (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by, owner, expires_at, notes)
+          values (?, ?, ?, ?, unhex(?), unhex(?), ?, ?, nullif(?, ''), nullif(?, ''), nullif(?, ''))`,
     params: [
       row.bundle,
       row.name,
@@ -90,13 +115,36 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
       row.ciphertext,
       row.updated_at,
       row.updated_by,
+      row.owner ?? "",
+      row.expires_at ?? "",
+      row.notes ?? "",
+    ],
+  })),
+  ...(backup.federations ?? []).map((row) => ({
+    sql: `insert or replace into federations
+            (bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
+          values (?, ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)`,
+    params: [
+      row.bundle,
+      row.name,
+      row.provider,
+      row.issuer,
+      row.subject,
+      row.reference,
+      row.owner ?? "",
+      row.verified_at ?? "",
+      row.updated_at,
+      row.updated_by,
     ],
   })),
   {
     sql: `insert into audit (at, actor, action, bundle, names, outcome) values (?, 'restore', 'restore', '*', ?, ?)`,
     params: [
       restoredAt,
-      JSON.stringify(backup.secrets.map((row) => `${row.bundle}/${row.name}`)),
+      JSON.stringify([
+        ...backup.secrets.map((row) => `${row.bundle}/${row.name}`),
+        ...(backup.federations ?? []).map((row) => `federation:${row.bundle}/${row.name}`),
+      ]),
       `ok:${source}`,
     ],
   },
