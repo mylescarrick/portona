@@ -25,6 +25,10 @@ jobs:
         working-directory: portona
       - run: bun pm pack
         working-directory: portona
+      # Install, assemble and run the packed tarball, as a deployment would,
+      # before anything is published.
+      - run: bun scripts/release-smoke.ts portona-*.tgz
+        working-directory: portona
       - run: gh release create "$GITHUB_REF_NAME" portona/portona-*.tgz --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
