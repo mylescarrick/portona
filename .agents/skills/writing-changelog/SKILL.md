@@ -85,15 +85,20 @@ amp orb service start site-preview --port 4321 --command 'cd /home/user/workspac
 
 ## Deploy the site
 
-The site doesn't deploy itself. Once the release commit and tag are pushed and CI has passed on
-them, deploy it so the entry goes live. Use a short-lived device login scoped to Workers scripts,
-never an API token, and revoke it afterwards:
+The site doesn't deploy itself yet. (The plan is to move it to Cloudflare Workers Builds, which
+deploys without anyone's login; replace this section when that's set up.) Once the release commit
+and tag are pushed and CI has passed on them, deploy it so the entry goes live.
+
+Use a named `docs` profile from a short-lived device login scoped to Workers scripts, never an API
+token. Never use `cf auth login` or `cf auth logout` here: they act on the default login, which may
+be someone else's deploy login for another task. The `docs` profile is created and deleted by this
+skill alone.
 
 1. Start the login in the background from outside the repository, and wait for its code:
 
    ```sh
    cd ~ && env -u CLOUDFLARE_API_TOKEN /home/user/workspace/repo/portona/node_modules/.bin/cf \
-     auth login --force --no-browser \
+     auth create docs --no-browser \
      --scopes user:read account:read offline workers-scripts.read workers-scripts.write \
      > /tmp/cf-login.log 2>&1 &
    sleep 8; cat /tmp/cf-login.log
@@ -102,8 +107,10 @@ never an API token, and revoke it afterwards:
 2. Ask the user to open https://dash.cloudflare.com/oauth2/device/verify, enter the code from the
    log and approve it for the account that holds `portona-docs`. The code lasts five minutes. Set
    the thread status to the question and wait for their reply.
-3. Check `bunx cf auth whoami` reports `authenticated: true`, then run `bun run --cwd site deploy`.
+3. Check `cf auth whoami --profile docs` reports `authenticated: true`, then run
+   `env -u CLOUDFLARE_API_TOKEN bun run --cwd site deploy -- --profile docs`.
 4. Fetch the new entry's page on the URL the deploy prints, which matches `site` in
    `site/astro.config.ts`, and check it returns 200 with the entry's title.
-5. Revoke the login with `cf auth logout`, and check `cf auth whoami` reports
-   `authenticated: false`.
+5. Delete the profile with `cf auth delete docs`, and check `cf auth list` no longer lists it.
+   Deleting removes the local copy; tell the user it may still be live at Cloudflare until it
+   expires, and that they can revoke it from their Cloudflare profile.

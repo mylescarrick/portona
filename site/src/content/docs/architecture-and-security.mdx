@@ -59,7 +59,8 @@ that was reviewed in git, and it stores those secrets only as ciphertext.
    all get the same 403 (see [Environments and grants](/policies/)).
 8. It decrypts only the allowed secrets and writes an `ok` audit row with their names, the
    environment's ID, the issuer and the grants used. It returns `{secrets, expiresAt}` with
-   `Cache-Control: no-store`.
+   `Cache-Control: no-store`. `expiresAt` is when the workload's token expires, not the secrets:
+   Portona can't expire a value once it is delivered.
 9. `broker-run` checks every `--env` name has a non-empty value, and stops if one is missing. It
    starts the command with only those names added, forwards signals and passes the exit code
    through. It never prints the values or writes them to disk.
@@ -79,12 +80,12 @@ that was reviewed in git, and it stores those secrets only as ciphertext.
 5. Values are typed into password fields and never sent back: the API returns names, versions, key
    ids and who updated them.
 
-### Policy change and deploy
+### Access change and deploy
 
-1. Edit `policies.ts` in the deployment repository. `bun check` fails on a misspelt claim, because
-   policies are typed against the engine's schema.
-2. `portona-assemble` validates the policies and admin config strictly (an unknown key is an error)
-   and wraps them around the prebuilt Worker.
+1. Edit `access.ts` (or the older `policies.ts`) in the deployment repository. `bun check` fails on a
+   misspelt claim or field, because both are typed against the engine's schema.
+2. `portona-assemble` validates the access configuration and admin config strictly (an unknown key
+   is an error) and wraps them around the prebuilt Worker.
 3. Deploy staging, then production, with `cf deploy --prebuilt`, ideally under a scoped OAuth login
    rather than a long-lived Cloudflare API token.
 4. Engine changes follow the same path from the other side: a `v*` tag runs CI and publishes the

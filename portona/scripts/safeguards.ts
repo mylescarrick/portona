@@ -178,6 +178,14 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/exchange.test.ts", "an expired grant admits nothing"],
   },
   {
+    id: "both-bindings",
+    rule: "A name can't be in both bindings, so moving it to PORTONA_ACCESS drops its wide policy",
+    file: "src/policies.ts",
+    find: "if (both.length > 0) {",
+    replace: "if (false) {",
+    test: ["test/config.test.ts", "a name in both PORTONA_POLICIES and PORTONA_ACCESS is refused"],
+  },
+  {
     id: "public-paths",
     rule: "Only the exact public paths skip the Access check",
     file: "src/server.ts",

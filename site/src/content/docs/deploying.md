@@ -9,7 +9,7 @@ access policies and Cloudflare settings. The public repository never contains de
 ## What a deployment repository needs
 
 - `package.json` depending on a Portona release tarball, such as
-  `https://github.com/mylescarrick/portona/releases/download/v0.2.3/portona-0.2.3.tgz`. The lockfile
+  `https://github.com/mylescarrick/portona/releases/download/v0.4.1/portona-0.4.1.tgz`. The lockfile
   records the tarball's hash.
 - `cloudflare.config.ts` with the Worker's name and these bindings:
   - `DB`: a D1 database
@@ -26,8 +26,8 @@ access policies and Cloudflare settings. The public repository never contains de
 ## Deploy
 
 ```sh
-bunx portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
-bunx cf deploy --prebuilt
+bunx --no-install portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
+bunx --no-install cf deploy --prebuilt
 ```
 
 `portona-assemble` decodes `PORTONA_ACCESS`, `PORTONA_POLICIES` and `PORTONA_ADMIN` strictly, so an unknown or
@@ -52,7 +52,32 @@ manager **before** storing any secret. Without it, every secret and every backup
 ## Releases
 
 Pushing a `v*` tag to the Portona repository runs CI and publishes `portona-<version>.tgz` as a
-GitHub release. To upgrade, move your dependency to the new tarball's URL in a reviewed commit,
-apply any new migrations from `node_modules/portona/migrations` before deploying
-(`cf d1 migrations apply <database-id>`), then deploy. Migrations only add, so the previous release
-keeps working on a migrated database. The [changelog](/changelog/) describes each release.
+GitHub release. The [changelog](/changelog/) describes each release. To upgrade:
+
+1. Move your dependency to the new tarball's URL in a reviewed commit, and run `bun install`.
+2. Apply any new migrations to each deployment's D1 before deploying it. `cf` evaluates
+   `cloudflare.config.ts` when it runs inside your repository, so run it from outside, with
+   absolute paths:
+
+   ```sh
+   repo=$PWD
+   (cd ~ && "$repo/node_modules/.bin/cf" d1 migrations apply <database-id> \
+     --dir "$repo/node_modules/portona/migrations")
+   ```
+
+   It takes the database's ID, not its name. A fresh database needs every migration, which this
+   applies in order.
+
+3. Deploy staging, check it, then deploy production.
+
+Migrations only add, so the previous release keeps working on a migrated database; never undo
+one.
+
+### Rolling back
+
+Roll back with a Cloudflare version rollback of the Worker, which keeps the bindings that version
+was deployed with. Reverting the dependency alone isn't enough when your access configuration uses
+something the older release can't read. For example, a 0.3 Worker reads only `PORTONA_POLICIES`, so
+rolling a deployment that uses `PORTONA_ACCESS` back to 0.3 means restoring its old policies too.
+Those grant whole environments, so name-narrowed grants widen again. If that's not acceptable, turn
+on maintenance instead of rolling back.

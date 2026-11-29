@@ -29,8 +29,8 @@ off. Remove it and deploy to reopen.
      batch runs as one transaction and adds a `restore` audit row.
 
      ```sh
-     bunx portona-restore backups/2026-11-28.json > restore.json
-     bunx cf d1 query <database-id> --batch @restore.json
+     bunx --no-install portona-restore backups/2026-11-28.json > restore.json
+     bunx --no-install cf d1 query <database-id> --batch @restore.json
      ```
 
    - **Restore into a fresh database**, to get exactly the backup's rows: create a D1 database,

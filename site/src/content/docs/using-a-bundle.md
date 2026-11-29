@@ -8,33 +8,55 @@ command with them in its environment. In an Amp orb it mints a 60-second Amp tok
 job's OIDC token. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
 secret. `--bundle` is the older name for `--environment`.
 
+Install it from a release tarball, so your lockfile pins its hash, and run it from
+`node_modules/.bin`:
+
 ```sh
-bunx broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
+bun add https://github.com/mylescarrick/portona/releases/download/v0.4.1/portona-0.4.1.tgz
+./node_modules/.bin/broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL \
+  -- bun run ./scripts/sync.ts
 ```
+
+Portona isn't published to npm, so never run it with a bare `bunx broker-run` or `npx broker-run`:
+when it isn't installed, those download whatever package has that name from npm and hand it your
+workload's token. `client/broker-run.ts` has no dependencies beyond Bun, so you can also copy it
+into your repository and run it with `bun`.
 
 ## In GitHub Actions
 
-The job needs `id-token: write`, and the GitHub environment its grant pins:
+The job needs `id-token: write`, and the GitHub environment its grant pins. GitHub's environment
+(`production` here) and Portona's environment (`webapp/production`) are separate names: the grant's
+`environment` claim must match the job's GitHub environment. This job matches the `gh-webapp-deploy`
+grant in [Environments and grants](/policies/):
 
 ```yaml
+on:
+  push:
+    branches: [main]
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: staging
+    environment: production
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bunx broker-run --environment webapp/production --env DEPLOY_KEY -- ./scripts/deploy.sh
+      - run: bun install --frozen-lockfile
+      - run: >-
+          ./node_modules/.bin/broker-run --environment webapp/production
+          --env TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN -- ./scripts/deploy.sh
         env:
           BROKER_URL: https://portona.example.workers.dev
           BROKER_AUDIENCE: urn:portona:example
 ```
 
 `broker-run` uses GitHub's token whenever `ACTIONS_ID_TOKEN_REQUEST_URL` is set, which GitHub does
-only for jobs with `id-token: write`.
+only for jobs with `id-token: write`. Before a grant gives a workflow production secrets, pin its
+actions by commit SHA, protect the branch it runs from, and add required reviewers to the GitHub
+environment where your plan allows.
 
 ## What it guarantees
 

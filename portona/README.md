@@ -35,7 +35,7 @@ Portona is the engine; each deployment lives in its own repository, usually priv
 access policies and Cloudflare settings. A deployment repository needs:
 
 - `package.json` depending on a Portona release tarball, such as
-  `https://github.com/mylescarrick/portona/releases/download/v0.1.0/portona-0.1.0.tgz`
+  `https://github.com/mylescarrick/portona/releases/download/v0.4.1/portona-0.4.1.tgz`
 - `cloudflare.config.ts` with the Worker's name, `DB` (D1), `BACKUPS` (R2), `BROKER_AUDIENCE`,
   `BROKER_MASTER_KEY: bindings.secret()`, `EXCHANGE_RATE_LIMIT: bindings.rateLimit(...)`, and
   `PORTONA_ACCESS: bindings.json(access)` or `PORTONA_POLICIES: bindings.json(policies)`
@@ -47,11 +47,15 @@ access policies and Cloudflare settings. A deployment repository needs:
 Then:
 
 ```sh
-bunx portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
-bunx cf deploy --prebuilt
+bunx --no-install portona-assemble [--mode staging]   # validates access, writes .cloudflare/output
+bunx --no-install cf deploy --prebuilt
 ```
 
-Releases are built by CI when a `v*` tag is pushed.
+Releases are built by CI when a `v*` tag is pushed. When upgrading, apply new migrations from
+`node_modules/portona/migrations` before deploying (`cf d1 migrations apply <database-id> --dir
+<absolute path to node_modules/portona/migrations>`, run from outside the repository), and roll back
+with a Cloudflare version rollback, which keeps the old bindings. The docs' Deploying your own page
+has the full steps.
 
 ## Admin pages
 
@@ -98,8 +102,8 @@ it off. Remove it and deploy to reopen.
      batch runs as one transaction and adds a `restore` audit row.
 
      ```sh
-     bunx portona-restore backups/2026-11-28.json > restore.json
-     bunx cf d1 query <database-id> --batch @restore.json
+     bunx --no-install portona-restore backups/2026-11-28.json > restore.json
+     bunx --no-install cf d1 query <database-id> --batch @restore.json
      ```
 
    - **Restore into a fresh database**, to get exactly the backup's rows: create a D1 database,
@@ -134,8 +138,12 @@ a command with them in its environment. It needs `BROKER_URL` (https) and `BROKE
 secret.
 
 ```sh
-bunx broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
+bun add https://github.com/mylescarrick/portona/releases/download/v0.4.1/portona-0.4.1.tgz
+./node_modules/.bin/broker-run --environment outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
 ```
+
+Portona isn't published to npm, so never run a bare `bunx broker-run`: when it isn't installed,
+that downloads whatever npm package has the name and hands it your workload's token.
 
 Portona returns only the `--env` names, refusing the request if any isn't granted or has no secret,
 and only those names are passed to the command, so an environment cannot set `PATH` or anything

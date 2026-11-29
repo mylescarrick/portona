@@ -263,7 +263,7 @@ describe("POST /v1/exchange", () => {
   })
 
   test("invalid access configuration fails every exchange closed, without detail", async () => {
-    const access = (environments: unknown, grants: unknown = []) => ({ environments, grants })
+    const access = (environments: unknown, grants: unknown = {}) => ({ environments, grants })
     for (const broken of [
       { PORTONA_POLICIES: { "acme/sync": { issuer: "amp" } } },
       { PORTONA_ACCESS: access({ "acme/other": { id: "nope" } }) },

@@ -13,9 +13,9 @@ import { importMasterKey, MasterKeys } from "../src/crypto"
 import { exchange } from "../src/exchange"
 import type { RefusalReason } from "../src/refusal"
 import { Db, deleteExpiredJtis, setSecret } from "../src/store"
-import { Jwks } from "../src/token"
+import { type Claims, Jwks } from "../src/token"
 import { effect, TEST_START } from "./effect"
-import { Access, loadAccess } from "../src/policies"
+import { Access, allowedBy, loadAccess } from "../src/policies"
 import {
   AUDIENCE,
   GRAPH_EXPIRES,
@@ -617,6 +617,22 @@ describe("grants", () => {
     "never widens narrowed grants to the whole environment",
     () => refused("names_required", "webapp/staging"),
     layer,
+  )
+
+  effect(
+    "a narrowed grant never takes away an environment-wide one",
+    () =>
+      Effect.gen(function* () {
+        const principal = TEST_POLICIES["acme/sync"]
+        const narrow = { ...TEST_ACCESS.grants["amp-dev-twilio"], id: "narrow" }
+        const { names: _, ...wide } = { ...narrow, id: "wide" }
+        const claims = { ...principal.claims, issuer: principal.issuer } as unknown as Claims
+        const allowed = (names?: ReadonlyArray<string>) =>
+          allowedBy([narrow, wide], "webapp/staging", claims, names, TEST_START)
+        expect(yield* allowed()).toEqual(["wide"])
+        expect(yield* allowed(["TWILIO_SID", "DB_URL"])).toEqual(["narrow", "wide"])
+      }),
+    Layer.empty,
   )
 
   effect(

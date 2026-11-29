@@ -25,8 +25,8 @@ const deploy = {
 
 export const access = {
   environments: {
-    // IDs are generated once and never reused, even for an environment
-    // recreated under the same name.
+    // Generate each ID once and never reuse it. Never reuse a name either:
+    // stored secrets are still keyed by name (see below).
     "webapp/staging": { id: "env_3k9q2m7x1c" },
     "webapp/production": { id: "env_8f2w6n4z0d", protected: true },
   },
@@ -59,9 +59,16 @@ Pass it with `PORTONA_ACCESS: bindings.json(access)` in `cloudflare.config.ts`.
 
 - **Names** are `app/environment`: lowercase letters, digits and hyphens on each side.
 - **IDs** are `env_` and 8 to 32 lowercase letters or digits, unique in the deployment. Generate one
-  when you create the environment, and never reuse it. The audit log records it with each exchange.
-- **Production is protected.** A name ending in `/production` must set `protected: true`. Later
-  releases keep protected environments' grants in git only.
+  when you create the environment, and never reuse it. In 0.4 the ID only labels audit rows: the
+  audit log records it with each exchange.
+- **Secrets are keyed by name.** Stored secrets, their encryption and federations still belong to
+  the environment's name, not its ID. Renaming an environment leaves its secrets behind, and
+  deleting one and later creating another with the same name, even with a new ID, gives the new one
+  the old secrets. Treat a name as used for good, and give a new trust boundary a new name. A later
+  release binds secrets to the ID.
+- **Production is marked protected.** A name ending in `/production` must set `protected: true`. In
+  0.4 the flag changes nothing else, since every grant lives in git; later releases will keep
+  protected environments' grants in git only when grants can be made elsewhere.
 
 ## Grants
 

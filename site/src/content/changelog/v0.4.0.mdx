@@ -10,11 +10,15 @@ summary: Grants narrowed to named secrets, with expiries and notes; a workload f
 Apply the new migration to each deployment's D1 **before** deploying 0.4.0:
 
 ```sh
-cf d1 migrations apply <database-id>
+cf d1 migrations apply <database-id> --dir <absolute path to node_modules/portona/migrations>
 ```
 
+Run it from outside your deployment repository; [Deploying your own](/deploying/#releases) has the
+full command.
+
 It only adds columns and a table, so 0.3 keeps working on the migrated database and you can roll
-back without undoing it. 0.4 writes to the new columns, so it fails exchanges on a database without
+back without undoing it. Once a deployment uses `PORTONA_ACCESS`, rolling back to 0.3 also needs
+its old `PORTONA_POLICIES`; see [Rolling back](/deploying/#rolling-back). 0.4 writes to the new columns, so it fails exchanges on a database without
 them. Existing `PORTONA_POLICIES` keep working unchanged.
 
 ## Environments and grants
@@ -35,7 +39,8 @@ the whole environment. The audit log records the environment's ID, the issuer an
 allowed each exchange.
 
 `broker-run` now asks for exactly its `--env` names, and takes `--environment` as well as
-`--bundle`. Older Workers still answer it. Each `PORTONA_POLICIES` entry acts as a grant over its
+`--bundle`. Older Workers still answer it with the whole bundle, as long as its request fits
+their 1 KiB limit. Each `PORTONA_POLICIES` entry acts as a grant over its
 whole bundle, recorded as `policy:<bundle>`. See [Environments and grants](/policies/) and
 [Using an environment](/using-a-bundle/).
 

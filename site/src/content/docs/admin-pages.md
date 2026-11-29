@@ -40,7 +40,8 @@ in the same batch.
 ## Inventory
 
 - **Details.** Each secret can carry an owner, a date to rotate it by and notes, such as where it
-  was issued. The page flags a rotation date within 30 days or past. Details are never the value:
+  was issued. The page flags a rotation date within 30 days or past; it's only a reminder, and an
+  overdue secret is still fetched. Details are never the value:
   don't paste values into notes.
 - **Federations.** Where a provider trusts a workload's OIDC token directly (an Entra federated
   credential, an AWS role trust policy, a Google workload identity pool), record it instead of

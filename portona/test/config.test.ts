@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { decodeAccess, decodePolicies } from "../src/config"
+import { loadAccess } from "../src/policies"
 import { effect } from "./effect"
 import { TEST_ACCESS, TEST_POLICIES } from "./issuer"
 
@@ -120,6 +121,23 @@ effect(
       for (const id of ["Upper", "-lead", "has space", "policy:acme/sync"]) {
         yield* rejectsAccess({ ...access, grants: { [id]: grant } })
       }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a name in both PORTONA_POLICIES and PORTONA_ACCESS is refused, so its old grant can't linger",
+  () =>
+    Effect.gen(function* () {
+      const withSync = {
+        ...access,
+        environments: { ...access.environments, "acme/sync": { id: "env_acmesync1" } },
+      }
+      // The same configuration decodes on its own, so the refusal comes from the overlap.
+      yield* loadAccess(undefined, withSync)
+      const error = yield* Effect.flip(loadAccess(TEST_POLICIES, withSync))
+      expect(error._tag).toBe("InvalidAccess")
+      expect(error.message).toContain("acme/sync")
     }),
   Layer.empty,
 )
