@@ -9,7 +9,16 @@ import { Db, deleteExpiredJtis, setSecret } from "../src/store"
 import { Jwks } from "../src/token"
 import { effect } from "./effect"
 import { Policies } from "../src/policies"
-import { AUDIENCE, sign, signHs256, TEST_POLICIES, TestJwks, unsigned, validClaims } from "./issuer"
+import {
+  AUDIENCE,
+  githubClaims,
+  sign,
+  signHs256,
+  TEST_POLICIES,
+  TestJwks,
+  unsigned,
+  validClaims,
+} from "./issuer"
 import { startMiniflare } from "./miniflare"
 
 const { db } = await startMiniflare()
@@ -33,6 +42,12 @@ await Effect.runPromise(
       actor: "seed",
     })
     yield* setSecret({ bundle: "acme/sync", name: "OTHER", value: "other-1", actor: "seed" })
+    yield* setSecret({
+      bundle: "acme/deploy",
+      name: "DEPLOY_KEY",
+      value: "deploy-1",
+      actor: "seed",
+    })
   }).pipe(Effect.provide(layer)),
 )
 
@@ -52,6 +67,7 @@ const auditCount = () =>
 // anyone can send them.
 const UNSIGNED: ReadonlyArray<RefusalReason> = [
   "malformed_token",
+  "unknown_issuer",
   "alg_not_allowed",
   "unknown_key",
   "bad_signature",
@@ -178,9 +194,11 @@ describe("exchange refuses", () => {
   )
 
   effect(
-    "the wrong issuer",
+    "an unknown issuer, before checking the signature",
     () =>
-      Effect.flatMap(mint({ iss: "https://evil.example" }), (t) => expectRefused(t, "wrong_iss")),
+      Effect.flatMap(mint({ iss: "https://evil.example" }), (t) =>
+        expectRefused(t, "unknown_issuer"),
+      ),
     layer,
   )
 
@@ -316,6 +334,133 @@ describe("replay protection", () => {
   )
 })
 
+describe("GitHub Actions", () => {
+  const mintGitHub = (overrides: Record<string, unknown> = {}) =>
+    Effect.gen(function* () {
+      const claims = { ...githubClaims(yield* Clock.currentTimeMillis), ...overrides }
+      for (const [name, value] of Object.entries(overrides))
+        if (value === undefined) delete claims[name]
+      return yield* Effect.promise(() => sign(claims))
+    })
+  const refusedFor = (bundle: string, token: string, reason: RefusalReason, outcome: string) =>
+    Effect.gen(function* () {
+      const before = yield* auditCount()
+      const error = yield* Effect.flip(exchange({ token, bundle, audience: AUDIENCE }))
+      expect(error).toMatchObject({ _tag: "Refused", reason })
+      expect(yield* auditCount()).toBe(before + 1)
+      expect(yield* lastAudit()).toMatchObject({ outcome, names: "[]" })
+    })
+  const usedJti = (key: string) =>
+    Effect.promise(() =>
+      db.prepare("select 1 as hit from used_jti where jti = ?").bind(key).first(),
+    )
+
+  effect(
+    "returns the bundle to the workflow, branch, environment and event its policy pins",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mintGitHub()
+        const result = yield* exchange({ token, bundle: "acme/deploy", audience: AUDIENCE })
+        expect(result.secrets).toEqual({ DEPLOY_KEY: "deploy-1" })
+        expect(yield* lastAudit()).toMatchObject({
+          actor: "repo:acme/webapp:environment:staging",
+          outcome: "ok",
+          names: '["DEPLOY_KEY"]',
+        })
+        // Recorded under the issuer, so it cannot collide with an Amp jti.
+        const { jti } = decodeJwt(token)
+        expect(yield* usedJti(`github-actions:${jti}`)).toEqual({ hit: 1 })
+      }),
+    layer,
+  )
+
+  // Each pinned claim, changed as an attacker or a misconfigured job would.
+  for (const [claim, value] of [
+    ["repository_owner_id", "6666"], // the same repository name under another owner
+    ["repository_id", "3003"], // a fork, or a deleted and re-registered repository
+    ["ref", "refs/pull/7/merge"],
+    ["environment", "production"],
+    ["workflow_ref", "acme/webapp/.github/workflows/lint.yml@refs/heads/main"],
+    ["event_name", "pull_request_target"],
+  ] as const) {
+    effect(
+      `refuses a token whose ${claim} differs`,
+      () =>
+        Effect.gen(function* () {
+          // job_workflow_ref follows workflow_ref, as GitHub sets it for a
+          // workflow that is not reusable, so only the policy can refuse it.
+          const overrides =
+            claim === "workflow_ref"
+              ? { workflow_ref: value, job_workflow_ref: value }
+              : { [claim]: value }
+          yield* refusedFor(
+            "acme/deploy",
+            yield* mintGitHub(overrides),
+            "policy_mismatch",
+            `policy_mismatch:${claim}`,
+          )
+        }),
+      layer,
+    )
+  }
+
+  effect(
+    "refuses a job in a reusable workflow, which the pinned workflow_ref does not cover",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mintGitHub({
+          job_workflow_ref: "other-org/shared/.github/workflows/deploy.yml@refs/heads/main",
+        })
+        yield* refusedFor("acme/deploy", token, "invalid_claim", "invalid_claim:job_workflow_ref")
+        yield* refusedFor(
+          "acme/deploy",
+          yield* mintGitHub({ job_workflow_ref: undefined }),
+          "missing_claim",
+          "missing_claim:job_workflow_ref",
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "refuses a token from another issuer than the policy's, even carrying its claims",
+    () =>
+      Effect.gen(function* () {
+        const githubShaped = TEST_POLICIES["acme/deploy"].claims
+        yield* refusedFor(
+          "acme/deploy",
+          yield* mint(githubShaped),
+          "policy_mismatch",
+          "policy_mismatch:issuer",
+        )
+        const ampShaped = TEST_POLICIES["acme/sync"].claims
+        yield* refusedFor(
+          "acme/sync",
+          yield* mintGitHub(ampShaped),
+          "policy_mismatch",
+          "policy_mismatch:issuer",
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "keeps each issuer's tokens single-use without colliding, and Amp's jtis where v0.2 kept them",
+    () =>
+      Effect.gen(function* () {
+        const jti = crypto.randomUUID()
+        const amp = yield* mint({ jti })
+        const github = yield* mintGitHub({ jti })
+        yield* exchange({ token: amp, bundle: "acme/sync", audience: AUDIENCE })
+        yield* exchange({ token: github, bundle: "acme/deploy", audience: AUDIENCE })
+        // Unprefixed, so a Worker rolled back to v0.2.3 still refuses a replay.
+        expect(yield* usedJti(jti)).toEqual({ hit: 1 })
+        yield* refusedFor("acme/deploy", github, "replayed_jti", "replayed_jti")
+      }),
+    layer,
+  )
+})
+
 // A JWKS URL that answers with an error, as Amp's would during an outage.
 const failingJwks = Bun.serve({ port: 0, fetch: () => new Response("down", { status: 500 }) })
 afterAll(() => failingJwks.stop())
@@ -331,7 +476,7 @@ for (const [name, getKey] of [
         const before = yield* auditCount()
         const error = yield* Effect.flip(
           exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
-        ).pipe(Effect.provideService(Jwks, getKey))
+        ).pipe(Effect.provideService(Jwks, () => getKey))
         expect(error._tag).toBe("JwksUnavailable")
         expect(yield* auditCount()).toBe(before)
       }),

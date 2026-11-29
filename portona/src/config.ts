@@ -23,7 +23,28 @@ export const AmpPolicy = Schema.Struct({
 })
 export type AmpPolicy = typeof AmpPolicy.Type
 
-export const Policies = Schema.Record(BundleName, AmpPolicy)
+// A bundle for GitHub Actions jobs. Every claim must match exactly: the
+// repository and its owner by immutable ID, the branch, the GitHub
+// environment, the calling workflow file at that ref, and the event. Pull
+// request events can never match, and jobs in reusable workflows are refused
+// before any policy runs (see src/token.ts). GitHub's own branch protection
+// and environment reviewers are the deployment's to configure.
+export const GitHubActionsPolicy = Schema.Struct({
+  issuer: Schema.Literal("github-actions"),
+  claims: Schema.Struct({
+    repository_owner_id: Schema.NonEmptyString,
+    repository_id: Schema.NonEmptyString,
+    ref: Schema.NonEmptyString,
+    environment: Schema.NonEmptyString,
+    workflow_ref: Schema.NonEmptyString,
+    event_name: Schema.Literals(["push", "workflow_dispatch"]),
+  }),
+})
+
+export const Policy = Schema.Union([AmpPolicy, GitHubActionsPolicy])
+export type Policy = typeof Policy.Type
+
+export const Policies = Schema.Record(BundleName, Policy)
 export type Policies = typeof Policies.Encoded
 
 // Unknown keys are errors, not ignored: a misspelt claim must not silently

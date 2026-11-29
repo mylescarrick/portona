@@ -210,6 +210,7 @@ describe("admin API", () => {
     expect(text).not.toContain("emdash-1")
     const { bundles } = JSON.parse(text) as { bundles: Array<Record<string, unknown>> }
     expect(bundles).toEqual([
+      { bundle: "acme/deploy", configured: true, secrets: [] },
       {
         bundle: "acme/sync",
         configured: true,

@@ -4,7 +4,7 @@ import { importMasterKey, MasterKeys } from "./crypto"
 import { exchange } from "./exchange"
 import { Policies } from "./policies"
 import { Db } from "./store"
-import { AmpJwks, Jwks } from "./token"
+import { Jwks, RemoteJwks } from "./token"
 
 export const MAX_BODY_BYTES = 1024
 
@@ -83,7 +83,7 @@ export const json = (status: number, body: unknown) =>
 export const handleExchange = (
   request: Request,
   env: PortonaEnv,
-  jwks: Layer.Layer<Jwks> = AmpJwks,
+  jwks: Layer.Layer<Jwks> = RemoteJwks,
 ): Effect.Effect<Response> =>
   Effect.gen(function* () {
     if (inMaintenance(env)) return json(503, { error: "unavailable" })

@@ -52,3 +52,44 @@ effect(
   () => rejects({ sync: TEST_POLICIES["acme/sync"] }),
   Layer.empty,
 )
+
+const github = TEST_POLICIES["acme/deploy"]
+
+effect(
+  "a GitHub Actions policy must pin every claim of its profile",
+  () =>
+    Effect.gen(function* () {
+      for (const name of Object.keys(github.claims)) {
+        const { [name as keyof typeof github.claims]: _, ...rest } = github.claims
+        yield* rejects({ "acme/deploy": { ...github, claims: rest } })
+      }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a GitHub Actions policy can only admit push and workflow_dispatch events",
+  () =>
+    Effect.gen(function* () {
+      for (const event_name of ["pull_request", "pull_request_target", "workflow_run", ""]) {
+        yield* rejects({ "acme/deploy": { ...github, claims: { ...github.claims, event_name } } })
+      }
+      yield* decodePolicies({
+        "acme/deploy": { ...github, claims: { ...github.claims, event_name: "workflow_dispatch" } },
+      })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a misspelt GitHub claim, or another issuer's claim, is an error",
+  () =>
+    Effect.gen(function* () {
+      yield* rejects({
+        "acme/deploy": { ...github, claims: { ...github.claims, repositoryid: "2002" } },
+      })
+      yield* rejects({ "acme/deploy": { ...github, claims: { ...github.claims, ...claims } } })
+      yield* rejects({ "acme/deploy": { ...github, issuer: "vercel" } })
+    }),
+  Layer.empty,
+)

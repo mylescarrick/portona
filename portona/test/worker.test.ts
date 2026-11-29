@@ -8,8 +8,8 @@ import { join } from "node:path"
 import { BrokerError, run } from "../client/broker-run"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
-import { AMP_ISSUER } from "../src/token"
-import { AUDIENCE, jwk, sign, TEST_POLICIES, validClaims } from "./issuer"
+import { AMP_ISSUER, ISSUERS } from "../src/token"
+import { AUDIENCE, githubClaims, jwk, sign, TEST_POLICIES, validClaims } from "./issuer"
 import { applyMigrations } from "./miniflare"
 
 // End to end: the built Worker running in workerd, called by the client.
@@ -87,7 +87,8 @@ const mf = new Miniflare({
         outboundService: {
           type: "fetcher",
           handler: (request) =>
-            request.url === `${AMP_ISSUER}/jwks.json`
+            request.url === `${AMP_ISSUER}/jwks.json` ||
+            request.url === ISSUERS["github-actions"].jwks
               ? MiniflareResponse.json({ keys: [jwk] })
               : request.url === `${ACCESS_TEAM}/cdn-cgi/access/certs`
                 ? MiniflareResponse.json({ keys: [accessJwk] })
@@ -106,17 +107,23 @@ await Effect.runPromise(
   Effect.andThen(
     setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }),
     setSecret({ bundle: "acme/sync", name: "PATH", value: "/nowhere", actor: "seed" }),
-  ).pipe(
-    Effect.provide(
-      Layer.merge(
-        Layer.succeed(Db, db),
-        Layer.effect(
-          MasterKeys,
-          Effect.map(importMasterKey(masterKey), (current) => ({ current })),
+  )
+    .pipe(
+      Effect.andThen(
+        setSecret({ bundle: "acme/deploy", name: "DEPLOY_KEY", value: "deploy-1", actor: "seed" }),
+      ),
+    )
+    .pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.succeed(Db, db),
+          Layer.effect(
+            MasterKeys,
+            Effect.map(importMasterKey(masterKey), (current) => ({ current })),
+          ),
         ),
       ),
     ),
-  ),
 )
 const url = String(await mf.ready)
 
@@ -145,6 +152,39 @@ const client = (overrides: Partial<Parameters<typeof run>[0]> = {}) =>
 
 test("the client runs a command with the requested secrets only and passes its exit code through", async () => {
   expect(await client()).toBe(7)
+})
+
+test("in a GitHub Actions job, the client exchanges the job's OIDC token", async () => {
+  // GitHub's token endpoint, as a job with id-token: write sees it.
+  const seen: Array<{ auth: string | null; audience: string | null }> = []
+  const github = Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const audience = new URL(request.url).searchParams.get("audience")
+      seen.push({ auth: request.headers.get("authorization"), audience })
+      return Response.json({ value: await sign({ ...githubClaims(Date.now()), aud: audience! }) })
+    },
+  })
+  const saved = { ...process.env }
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = `http://localhost:${github.port}/token?api-version=2.0`
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "request-token"
+  try {
+    const code = await client({
+      bundle: "acme/deploy",
+      names: ["DEPLOY_KEY"],
+      mintToken: undefined,
+      command: [
+        process.execPath,
+        "-e",
+        "process.exit(process.env.DEPLOY_KEY === 'deploy-1' ? 7 : 1)",
+      ],
+    })
+    expect(code).toBe(7)
+    expect(seen).toEqual([{ auth: "Bearer request-token", audience: AUDIENCE }])
+  } finally {
+    process.env = saved
+    await github.stop()
+  }
 })
 
 test("the client stops without running the command when Portona refuses, without echoing its reply", async () => {

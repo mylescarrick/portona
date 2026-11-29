@@ -180,7 +180,7 @@ describe("POST /v1/exchange", () => {
   })
 
   test("an unreachable JWKS is a 503", async () => {
-    const jwks = Layer.succeed(Jwks, () => Promise.reject(new TypeError("fetch failed")))
+    const jwks = Layer.succeed(Jwks, () => () => Promise.reject(new TypeError("fetch failed")))
     expect(await post({ token: await mint(), jwks })).toEqual({
       status: 503,
       cacheControl: "no-store",

@@ -3,7 +3,7 @@ import { decrypt, type DecryptFailed } from "./crypto"
 import { mismatchedClaim, Policies, policyFor } from "./policies"
 import { isUnsigned, outcomeOf, Refused, type JwksUnavailable } from "./refusal"
 import { claimJti, loadBundle, writeAudit } from "./store"
-import { CLOCK_SKEW_SECONDS, verifyToken, type AmpClaims } from "./token"
+import { CLOCK_SKEW_SECONDS, replayKey, verifyToken, type Claims } from "./token"
 
 type ExchangeInput = {
   readonly token: string
@@ -18,14 +18,14 @@ export type ExchangeResult = {
 
 const audit = (
   input: ExchangeInput,
-  claims: AmpClaims | undefined,
+  claims: Claims | undefined,
   outcome: string,
   names: ReadonlyArray<string> = [],
 ) =>
   writeAudit({
     actor: claims?.sub ?? "unverified",
     thread_id: claims?.thread_id,
-    jti: claims?.jti,
+    jti: claims && replayKey(claims),
     action: "exchange",
     bundle: input.bundle,
     names,
@@ -33,8 +33,7 @@ const audit = (
   })
 
 const auditFailure =
-  (input: ExchangeInput, claims?: AmpClaims) =>
-  (error: Refused | DecryptFailed | JwksUnavailable) =>
+  (input: ExchangeInput, claims?: Claims) => (error: Refused | DecryptFailed | JwksUnavailable) =>
     audit(input, claims, error._tag === "Refused" ? outcomeOf(error) : `error:${error._tag}`)
 
 // Before a token's signature verifies, a failure is only logged: anyone can
@@ -61,10 +60,10 @@ export const exchange = Effect.fn("exchange")(function* (input: ExchangeInput) {
   return yield* grant(input, claims).pipe(Effect.tapError(auditFailure(input, claims)))
 })
 
-const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: AmpClaims) {
+const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: Claims) {
   // Every verified token is single-use, whether or not its policy matches. The
   // jti is kept for as long as verification would still accept the token.
-  yield* claimJti(claims.jti, claims.exp + CLOCK_SKEW_SECONDS)
+  yield* claimJti(replayKey(claims), claims.exp + CLOCK_SKEW_SECONDS)
 
   const policy = policyFor(yield* Policies, input.bundle)
   if (!policy) return yield* new Refused({ reason: "unknown_bundle" })

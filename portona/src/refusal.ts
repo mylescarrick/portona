@@ -4,6 +4,7 @@ import { Schema } from "effect"
 // client only ever sees a generic refusal.
 export const RefusalReason = Schema.Literals([
   "malformed_token",
+  "unknown_issuer",
   "alg_not_allowed",
   "unknown_key",
   "bad_signature",
@@ -30,6 +31,7 @@ export class Refused extends Schema.TaggedError<Refused>()("Refused", {
 // table without bound. Every other refusal is of a token the issuer signed.
 const UNSIGNED: ReadonlySet<RefusalReason> = new Set([
   "malformed_token",
+  "unknown_issuer",
   "alg_not_allowed",
   "unknown_key",
   "bad_signature",

@@ -1,15 +1,40 @@
 ---
 title: Using a bundle
-description: Run a command in an Amp orb with secrets from a Portona bundle.
+description: Run a command in an Amp orb or a GitHub Actions job with secrets from a Portona bundle.
 ---
 
-In an Amp orb, `broker-run` mints a 60-second token, fetches the bundle and runs a command with the
-named secrets in its environment. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
+`broker-run` mints a workload token, fetches the bundle and runs a command with the named secrets in
+its environment. In an Amp orb it mints a 60-second Amp token; in a GitHub Actions job it uses the
+job's OIDC token. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
 secret.
 
 ```sh
 bunx broker-run --bundle outlearn/sync --env EMDASH_TOKEN,EMDASH_URL -- bun run ./scripts/sync.ts
 ```
+
+## In GitHub Actions
+
+The job needs `id-token: write`, and the environment its bundle's policy pins:
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bunx broker-run --bundle outlearn/deploy --env DEPLOY_KEY -- ./scripts/deploy.sh
+        env:
+          BROKER_URL: https://portona.example.workers.dev
+          BROKER_AUDIENCE: urn:portona:example
+```
+
+`broker-run` uses GitHub's token whenever `ACTIONS_ID_TOKEN_REQUEST_URL` is set, which GitHub does
+only for jobs with `id-token: write`.
 
 ## What it guarantees
 
@@ -30,5 +55,7 @@ Once delivered, the command and anything it starts can read, print or send the v
 only trusted commands, and don't log their environment.
 
 Anyone who can run code as the policy's user in the policy's project can mint a token and fetch the
-bundle. Policies pin the user and project, not a specific thread or command. Keep each bundle to the
+bundle. Amp policies pin the user and project, not a specific thread or command. GitHub policies pin
+the workflow file, so anyone who can push that file to the pinned branch can change what it does
+with the secrets. Keep each bundle to the
 secrets one job needs.

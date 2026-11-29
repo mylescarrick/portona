@@ -5,14 +5,17 @@
 //   BROKER_AUDIENCE=urn:portona:example \
 //   bun broker-run.ts --bundle outlearn/sync --env API_TOKEN,API_SECRET -- bun run ./scripts/sync.ts
 //
-// It mints a 60-second project-scoped Amp workload token, exchanges it for the
-// bundle, and starts the command with exactly the --env names added to its
+// It mints a workload token for BROKER_AUDIENCE, exchanges it for the bundle, and starts the command with exactly the --env names added to its
 // environment, passing the exit code through. A name the bundle lacks stops
 // the run; names the bundle has but --env doesn't list are dropped, so the
 // broker cannot set PATH or anything else the caller didn't ask for. It never
 // prints secret values or what Portona sends back, and never writes them to
 // disk. This file has no dependencies beyond Bun, so it can be copied into
 // another repository.
+//
+// In an Amp orb the token is a 60-second project-scoped Amp token. In a
+// GitHub Actions job with `permissions: id-token: write`, it is the job's
+// GitHub OIDC token instead.
 import { parseArgs } from "node:util"
 
 export class BrokerError extends Error {}
@@ -40,6 +43,33 @@ export const ampIdToken: MintToken = async (audience) => {
   return token.trim()
 }
 
+// Mints a token from GitHub Actions' OIDC endpoint, which GitHub exposes to
+// jobs granted `id-token: write` through these two variables.
+export const githubIdToken: MintToken = async (audience) => {
+  const endpoint = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+  const bearer = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  if (!endpoint || !bearer) throw new BrokerError("the job needs permissions: id-token: write")
+  const url = new URL(endpoint)
+  url.searchParams.set("audience", audience)
+  const response = await fetch(url, {
+    redirect: "error",
+    headers: { authorization: `Bearer ${bearer}` },
+  }).catch(() => {
+    throw new BrokerError("could not reach GitHub's token endpoint")
+  })
+  if (!response.ok)
+    throw new BrokerError(`GitHub's token endpoint answered HTTP ${response.status}`)
+  const { value } = (await response.json().catch(() => ({}))) as { value?: unknown }
+  if (typeof value !== "string" || !value) {
+    throw new BrokerError("GitHub's token endpoint returned no token")
+  }
+  return value
+}
+
+// GitHub Actions when its token endpoint is available, otherwise Amp.
+export const defaultMintToken = (): MintToken =>
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL ? githubIdToken : ampIdToken
+
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
 
@@ -64,7 +94,7 @@ export const fetchBundle = async (options: {
   readonly mintToken?: MintToken
 }): Promise<Record<string, string>> => {
   const url = exchangeUrl(options.url)
-  const token = await (options.mintToken ?? ampIdToken)(options.audience)
+  const token = await (options.mintToken ?? defaultMintToken())(options.audience)
   // A redirect could send the token elsewhere, so it is an error.
   const response = await fetch(url, {
     method: "POST",

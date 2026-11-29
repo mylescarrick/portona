@@ -6,8 +6,8 @@ description: Portona's parts, how requests flow through them, and how secrets ar
 import ArchitectureDiagram from "../../components/ArchitectureDiagram.astro"
 
 **In one line:** Portona hands a bundle of secrets to a workload only when it shows a signed,
-unexpired, never-before-used Amp token whose user and project match a policy that was reviewed in
-git, and it stores those secrets only as ciphertext.
+unexpired, never-before-used workload token, from Amp or GitHub Actions, whose claims match a policy
+that was reviewed in git, and it stores those secrets only as ciphertext.
 
 ## Parts
 
@@ -104,7 +104,7 @@ minutes, then turn maintenance off. See [Backups and recovery](/backups-and-reco
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | Edge                  | HTTPS only. 30 exchanges a minute per IP, checked before any work.                                                                                                                                                                                                                                | `cloudflare.config.ts`, `src/http.ts` |
 | Routing               | Only `/`, `/healthz` and `/v1/exchange` are public. Every other path, in any spelling, goes through the admin check. Paths with `%` or `//` get 400, and `/_serverFn` gets 404. There are no TanStack server functions.                                                                           | `src/server.ts`                       |
-| Identity              | Amp token checks: RS256 only, issuer, audience, expiry with 60 s skew, at most a one-hour lifetime, required claims. A JWKS outage fails closed.                                                                                                                                                  | `src/token.ts`                        |
+| Identity              | Token checks for each built-in issuer (Amp, GitHub Actions): RS256 only, issuer, audience, expiry with 60 s skew, at most a one-hour lifetime, required claims. A JWKS outage fails closed.                                                                                                       | `src/token.ts`                        |
 | Environment isolation | Each deployment and environment has its own audience, D1, R2 and master key. A staging token is refused by production.                                                                                                                                                                            | Deployment repository                 |
 | Replay                | Every verified token works once, whether or not its policy matches.                                                                                                                                                                                                                               | `claimJti` in `src/store.ts`          |
 | Authorisation         | Exact matches on immutable ids. Every policy must name both `user_id` and `project_id`, and `token_use` must be `exchanged`. Never `email` or `workspace_id`. Strict decoding at assembly and at runtime, and invalid policies fail every exchange closed. Policies change only through a deploy. | `src/config.ts`, `src/policies.ts`    |
@@ -138,8 +138,8 @@ minutes, then turn maintenance off. See [Backups and recovery](/backups-and-reco
 - **The orb's user and project.** Anyone who can run code as the policy's user in that project's orbs
   can mint a token and fetch the bundle. Policies pin the user and project, not a specific thread or
   command. This is the main trust boundary.
-- **Amp as the identity root.** If Amp's signing keys were compromised, forged tokens would pass. An
-  outage of Amp's JWKS fails closed.
+- **The issuers as identity roots.** If Amp's or GitHub's signing keys were compromised, forged
+  tokens would pass. An outage of an issuer's JWKS fails closed.
 - **The Cloudflare account.** Anyone who can deploy Workers there could ship a modified Worker that
   leaks values on their next use, even though the master key can't be read back. Keep account
   membership small, with 2FA.

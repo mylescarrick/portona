@@ -1,43 +1,74 @@
 import { Clock, Context, Effect, Layer, Schema } from "effect"
-import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
+import { createRemoteJWKSet, decodeJwt, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
 import { JwksUnavailable, Refused } from "./refusal"
 
+// The issuers Portona accepts, with fixed rules. A deployment can neither add
+// an issuer nor loosen these: its policies only say which claims must match.
 export const AMP_ISSUER = "https://ampcode.com/api/workload-identity"
-const AMP_JWKS_URL = "https://ampcode.com/api/workload-identity/jwks.json"
+export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+export const ISSUERS = {
+  amp: { iss: AMP_ISSUER, jwks: `${AMP_ISSUER}/jwks.json` },
+  "github-actions": { iss: GITHUB_ISSUER, jwks: `${GITHUB_ISSUER}/.well-known/jwks` },
+} as const
+export type IssuerName = keyof typeof ISSUERS
+
 // Tokens stay acceptable this long after `exp`, so a used jti must be kept
 // at least this long after `exp` too.
 export const CLOCK_SKEW_SECONDS = 60
+// For every issuer, so recovery waits the same 61 minutes for all tokens.
 const MAX_LIFETIME_SECONDS = 60 * 60
 
-// Verified claims of an Amp workload identity token.
-export const AmpClaims = Schema.Struct({
+// Verified claims of a workload token. Issuer-specific claims, such as Amp's
+// user_id or GitHub's repository_id, are compared by the bundle's policy.
+export const TokenClaims = Schema.Struct({
   iss: Schema.String,
   sub: Schema.String,
   jti: Schema.NonEmptyString,
   iat: Schema.Number,
   exp: Schema.Number,
-  user_id: Schema.optional(Schema.String),
-  project_id: Schema.optional(Schema.String),
-  token_use: Schema.optional(Schema.String),
   thread_id: Schema.optional(Schema.String),
 })
-export type AmpClaims = typeof AmpClaims.Type
+export type Claims = typeof TokenClaims.Type &
+  Readonly<Record<string, unknown>> & { readonly issuer: IssuerName }
 
-// The keys that sign Amp tokens. Production fetches Amp's JWKS; tests supply
-// a local key set.
-export class Jwks extends Context.Service<Jwks, JWTVerifyGetKey>()("portona/Jwks") {}
+// The keys that sign each issuer's tokens. Production fetches each issuer's
+// JWKS; tests supply a local key set.
+export class Jwks extends Context.Service<Jwks, (issuer: IssuerName) => JWTVerifyGetKey>()(
+  "portona/Jwks",
+) {}
 
-const ampJwks = createRemoteJWKSet(new URL(AMP_JWKS_URL))
-export const AmpJwks = Layer.succeed(Jwks, ampJwks)
+const remote = new Map<IssuerName, JWTVerifyGetKey>()
+export const RemoteJwks = Layer.succeed(Jwks, (issuer) => {
+  let jwks = remote.get(issuer)
+  if (!jwks) {
+    jwks = createRemoteJWKSet(new URL(ISSUERS[issuer].jwks))
+    remote.set(issuer, jwks)
+  }
+  return jwks
+})
+
+// Which issuer a token claims to come from. Read before verifying only to
+// choose the key set; the signature check then confirms it.
+const claimedIssuer = (token: string) => {
+  let iss: unknown
+  try {
+    iss = decodeJwt(token).iss
+  } catch {
+    return Effect.fail(new Refused({ reason: "malformed_token" }))
+  }
+  const issuer = (Object.keys(ISSUERS) as Array<IssuerName>).find((n) => ISSUERS[n].iss === iss)
+  return issuer ? Effect.succeed(issuer) : Effect.fail(new Refused({ reason: "unknown_issuer" }))
+}
 
 export const verifyToken = Effect.fnUntraced(function* (token: string, audience: string) {
-  const getKey = yield* Jwks
+  const issuer = yield* claimedIssuer(token)
+  const getKey = (yield* Jwks)(issuer)
   const now = yield* Clock.currentTimeMillis
   const { payload } = yield* Effect.tryPromise({
     try: () =>
       jwtVerify(token, getKey, {
         algorithms: ["RS256"],
-        issuer: AMP_ISSUER,
+        issuer: ISSUERS[issuer].iss,
         audience,
         clockTolerance: CLOCK_SKEW_SECONDS,
         maxTokenAge: MAX_LIFETIME_SECONDS,
@@ -46,14 +77,33 @@ export const verifyToken = Effect.fnUntraced(function* (token: string, audience:
       }),
     catch: refusalFor,
   })
-  const claims = yield* Schema.decodeUnknownEffect(AmpClaims)(payload).pipe(
+  const claims = yield* Schema.decodeUnknownEffect(TokenClaims)(payload).pipe(
     Effect.mapError(() => new Refused({ reason: "missing_claim" })),
   )
   if (claims.exp - claims.iat > MAX_LIFETIME_SECONDS) {
     return yield* new Refused({ reason: "lifetime_too_long" })
   }
-  return claims
+  // GitHub Actions tokens must say which workflow asked. A job in a reusable
+  // workflow has a job_workflow_ref naming the called workflow, which a policy
+  // pinning workflow_ref would not cover, so such jobs are refused.
+  if (issuer === "github-actions") {
+    for (const name of ["workflow_ref", "job_workflow_ref"]) {
+      if (typeof payload[name] !== "string" || !payload[name]) {
+        return yield* new Refused({ reason: "missing_claim", detail: name })
+      }
+    }
+    if (payload.job_workflow_ref !== payload.workflow_ref) {
+      return yield* new Refused({ reason: "invalid_claim", detail: "job_workflow_ref" })
+    }
+  }
+  return { ...payload, ...claims, issuer } satisfies Claims
 })
+
+// The key a token's jti is recorded under. Amp's are stored as they are, as
+// before other issuers existed, so a rollback keeps their replay protection;
+// other issuers' are prefixed, so issuers cannot collide.
+export const replayKey = (claims: Claims) =>
+  claims.issuer === "amp" ? claims.jti : `${claims.issuer}:${claims.jti}`
 
 // Maps a verification failure to the refusal it means. Failures to fetch or
 // read the issuer's keys are not refusals of the token: they are the broker's
