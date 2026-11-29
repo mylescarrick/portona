@@ -61,7 +61,7 @@ Measured 29 November 2026 on an orb with 2 vCPUs and 3 GB, at 97 tests in 9 file
 ### Concurrency
 
 - Locally, `bun test` runs files one after another. That's the cheapest on memory, and fast enough.
-- CI runs `bun test --randomize --parallel=4`. Every CI run is cold and the runner has 4 vCPUs.
+- CI runs `bun test --randomize --parallel=4`. Every CI run is cold and the runner has 4 vCPUs. At v0.4.0 (29 November 2026), the step took 5 s and 9 s on two runs, including the Worker build, and the release smoke test took 1 s.
 - More than about 4 workers adds little. Files take 5.4 s in total and the longest takes 1.2 s, so the floor is about 1.2 s plus the start-up cost of each worker.
 - Each worker starts its own workerd, which costs memory.
 - `bunfig.toml` can't set `parallel`, so it stays a command-line flag.
