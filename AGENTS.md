@@ -17,7 +17,8 @@ Run from the root:
 - `bun check .` typechecks both packages, after `bun run --cwd portona types` and
   `bun run --cwd site types` generate their types.
 - `bun lint`, `bun fmt` and `bun test` cover the whole workspace. Do not add `check`, `lint`, `fmt`
-  or `test` scripts, which would shadow the Bun built-ins.
+  or `test` scripts, which would shadow the Bun built-ins. Load the `testing-portona` skill for any
+  work on tests.
 - `bun run --cwd site dev` serves the site; `bun run --cwd site build` builds it to `site/dist`.
 - `bun run --cwd site deploy` builds the site and deploys `site/dist` as the assets-only Worker
   `portona-docs` (`site/cloudflare.config.ts`). It serves on workers.dev until it gets a domain. Releases deploy it as the last step of the

@@ -49,11 +49,9 @@ and admin pages; Effect holds the domain logic.
 
 ## Tests
 
-- Use `bun:test` only. `@effect/vitest` does not run under `bun test`.
-- `test/miniflare.ts` starts a real workerd D1 and R2 with every migration applied.
-- `test/worker.test.ts` runs the built Worker in workerd (rebuilding it when `src` is newer) and
-  serves the test issuer's JWKS by intercepting the Worker's outbound fetch. Under Bun, Miniflare's
-  `dispatchFetch` ignores its own routing; fetch `await mf.ready` instead.
+- Load the `testing-portona` skill before writing, changing, reviewing, deleting or speeding up
+  tests, and when deciding how to test a change or a release. It holds the testing principles, where
+  each kind of test goes, the helpers, and the safeguard mutation checks (`bun run safeguards`).
 
 ## Policies
 
