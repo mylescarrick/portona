@@ -19,9 +19,12 @@ import { applyMigrations } from "./miniflare"
 const pkg = join(import.meta.dir, "..")
 const out = join(pkg, ".cloudflare/output/v1/workers/default")
 const mtime = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0
+// Every input to `cf build`, including styles and dependency changes.
 const newestSource = Math.max(
-  ...[...new Glob("src/**/*.{ts,tsx}").scanSync({ cwd: pkg, absolute: true })].map(mtime),
-  mtime(join(pkg, "cloudflare.config.ts")),
+  ...[...new Glob("src/**/*").scanSync({ cwd: pkg, absolute: true })].map(mtime),
+  ...["cloudflare.config.ts", "vite.config.ts", "tsconfig.json", "package.json", "../bun.lock"].map(
+    (file) => mtime(join(pkg, file)),
+  ),
 )
 if (mtime(`${out}/bundle/index.js`) < newestSource) {
   const build = Bun.spawnSync(["bunx", "cf", "build"], {

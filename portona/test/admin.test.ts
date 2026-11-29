@@ -209,14 +209,15 @@ describe("admin API", () => {
     const { text } = await call({})
     expect(text).not.toContain("emdash-1")
     const { bundles } = JSON.parse(text) as { bundles: Array<Record<string, unknown>> }
+    // Other tests add secrets to acme/sync, so check only the seeded one.
     expect(bundles).toEqual([
       { bundle: "acme/deploy", configured: true, secrets: [] },
       {
         bundle: "acme/sync",
         configured: true,
-        secrets: [
+        secrets: expect.arrayContaining([
           expect.objectContaining({ name: "EMDASH_TOKEN", version: 1, updated_by: "seed" }),
-        ],
+        ]),
       },
     ])
   })
