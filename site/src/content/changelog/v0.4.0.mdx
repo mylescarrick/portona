@@ -1,0 +1,53 @@
+---
+version: v0.4.0
+date: 2026-11-29T08:30:00Z
+title: Environments, grants and inventory
+summary: Grants narrowed to named secrets, with expiries and notes; a workload fetches only the names it asks for; secrets and federations get an inventory.
+---
+
+## Upgrading
+
+Apply the new migration to each deployment's D1 **before** deploying 0.4.0:
+
+```sh
+cf d1 migrations apply <database-id>
+```
+
+It only adds columns and a table, so 0.3 keeps working on the migrated database and you can roll
+back without undoing it. 0.4 writes to the new columns, so it fails exchanges on a database without
+them. Existing `PORTONA_POLICIES` keep working unchanged.
+
+## Environments and grants
+
+A new `PORTONA_ACCESS` binding lists environments, named `app/environment` with an ID that is
+never reused, and the grants to them. A grant names one workload, as policies do, and can:
+
+- narrow access to some secret `names`;
+- `expire` at a given instant;
+- carry a required `note` saying why it exists.
+
+Environments ending in `/production` must be marked `protected`.
+
+A request can now ask for specific secrets. Grants add up, and a narrower or expired grant never
+takes away what another allows. Every name asked for must be granted and must exist, or the whole
+request is refused before anything is decrypted. Asking for everything needs a grant that covers
+the whole environment. The audit log records the environment's ID, the issuer and which grants
+allowed each exchange.
+
+`broker-run` now asks for exactly its `--env` names, and takes `--environment` as well as
+`--bundle`. Older Workers still answer it. Each `PORTONA_POLICIES` entry acts as a grant over its
+whole bundle, recorded as `policy:<bundle>`. See [Environments and grants](/policies/) and
+[Using an environment](/using-a-bundle/).
+
+![An environment on the admin page, with its grants, their names and expiries, secrets with owners and rotation dates, and a recorded Entra federation](./v0.4.0/desktop-environment.png)
+
+## Inventory
+
+On the admin page, each secret can record an owner, a date to rotate it by and notes, and a
+rotation date within 30 days or past is flagged. Each environment can also record federations:
+providers such as Entra, AWS or Google Cloud that trust a workload's token directly, so no secret
+is stored. Mark a federation verified whenever you check the provider side. Details and
+federations are in the daily backup and restore with it, and backups from 0.3 still restore. See
+[Admin pages](/admin-pages/).
+
+![On a phone, a secret's owner, rotate-by date and notes sit under its name](./v0.4.0/phone-secret-details.png)

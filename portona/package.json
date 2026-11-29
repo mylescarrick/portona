@@ -1,6 +1,6 @@
 {
   "name": "portona",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "OIDC secrets broker on Cloudflare Workers",
   "repository": "github:mylescarrick/portona",
   "private": true,
