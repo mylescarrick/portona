@@ -20,5 +20,8 @@ jobs:
       - run: bun check .
       - run: bun lint
       - run: bun fmt --check
-      - run: bun test --randomize
+      # Random order catches tests that depend on each other; a failure prints
+      # its --seed to replay. Four workers suit the runner's 4 vCPUs: the
+      # longest file takes about a fifth of the suite, so more add little.
+      - run: bun test --randomize --parallel=4
       - run: bun run --cwd site build

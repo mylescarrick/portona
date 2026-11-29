@@ -34,6 +34,41 @@ When you're unsure, break the code (`references/safeguards.md`) and see whether 
 
 ## Speed
 
+### Typical times
+
+Measured 29 November 2026 on an orb with 2 vCPUs and 3 GB, at 97 tests in 9 files:
+
+- `bun test`, warm: 5.2 s, at about 380 MB peak across Bun and workerd.
+- `bun test`, cold: 9.6 s. Most of the extra time is `worker.test.ts` building the Worker.
+- `bun test --parallel=2`: 4.6 s warm and 8.2 s cold. It uses about 50% more CPU time and 620 MB to 1 GB.
+- `bun test --parallel=4` on 2 vCPUs is no faster than `--parallel=2`.
+- Per file, warm:
+
+  | File                  | Time              |
+  | --------------------- | ----------------- |
+  | `exchange`            | 1.2 s             |
+  | `http`                | 1.1 s             |
+  | `backup`              | 0.8 s             |
+  | `worker`              | 0.7 s             |
+  | `admin`               | 0.6 s             |
+  | `store`               | 0.6 s             |
+  | `migrations`          | 0.3 s             |
+  | `config` and `crypto` | under 0.01 s each |
+
+- `bun run safeguards`: 18 s. With `--worker`: 31 s.
+- `scripts/release-smoke.ts`: 3 s once the tarball is packed.
+
+### Concurrency
+
+- Locally, `bun test` runs files one after another. That's the cheapest on memory, and fast enough.
+- CI runs `bun test --randomize --parallel=4`. Every CI run is cold and the runner has 4 vCPUs.
+- More than about 4 workers adds little. Files take 5.4 s in total and the longest takes 1.2 s, so the floor is about 1.2 s plus the start-up cost of each worker.
+- Each worker starts its own workerd, which costs memory.
+- `bunfig.toml` can't set `parallel`, so it stays a command-line flag.
+- Don't run the tests within a file concurrently (`--concurrent`). Tests in a file share one D1, and checks such as "no audit row written" compare counts before and after.
+
+### Keeping it fast
+
 - Measure with a warm build: `bun test` from the repository root. The first run also builds the Worker, so measure the cold run separately.
 - The main fixed cost is one Miniflare per file. Add a test to the file that already owns its area before starting a new file. Don't merge unrelated files just to save time.
 - When a run gets slower, find the test that changed, such as a new rebuild, a real timeout or a sleep. Don't remove coverage to win the time back.

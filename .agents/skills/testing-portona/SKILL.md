@@ -63,5 +63,5 @@ Portona is a secrets broker. Its tests prove who gets secrets, what gets recorde
 
 - `references/boundaries.md`: the test helpers, the fakes, and how to write a test at each layer, with examples. Read it when choosing where a test goes or writing one.
 - `references/safeguards.md`: the mutation checks (`bun run safeguards`): what qualifies, what "caught" means, and how to add an entry. Read it when adding or changing a security rule, or refactoring code that a safeguard covers.
-- `references/reviewing.md`: what to keep, merge or delete, overlap between layers, and speed. Read it when reviewing a change's tests, slimming the suite, or speeding it up.
+- `references/reviewing.md`: what to keep, merge or delete, overlap between layers, the suite's typical times and the concurrency settings. Read it when reviewing a change's tests, slimming the suite, speeding it up, or when a run seems slow.
 - `references/release-and-staging.md`: the release smoke test, migration upgrades, and the minimum staging check. Read it when cutting a release or changing the build, `portona-assemble`, migrations, backups or anything else workerd can't show.
