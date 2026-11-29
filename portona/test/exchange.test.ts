@@ -1,5 +1,12 @@
 import { afterAll, describe, expect } from "bun:test"
-import { createRemoteJWKSet, decodeJwt } from "jose"
+import {
+  createLocalJWKSet,
+  createRemoteJWKSet,
+  decodeJwt,
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+} from "jose"
 import { Clock, Duration, Effect, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { importMasterKey, MasterKeys } from "../src/crypto"
@@ -7,7 +14,7 @@ import { exchange } from "../src/exchange"
 import type { RefusalReason } from "../src/refusal"
 import { Db, deleteExpiredJtis, setSecret } from "../src/store"
 import { Jwks } from "../src/token"
-import { effect } from "./effect"
+import { effect, TEST_START } from "./effect"
 import { Policies } from "../src/policies"
 import {
   AUDIENCE,
@@ -194,6 +201,26 @@ describe("exchange refuses", () => {
   )
 
   effect(
+    "RS512 from a published key that names no algorithm",
+    () =>
+      Effect.gen(function* () {
+        // jose would verify this token if Portona did not limit algorithms to
+        // RS256: the key is the issuer's and its JWK does not pin an alg.
+        const { publicKey, privateKey } = yield* Effect.promise(() => generateKeyPair("RS512"))
+        const key = { ...(yield* Effect.promise(() => exportJWK(publicKey))), kid: "rs512" }
+        const token = yield* Effect.promise(() =>
+          new SignJWT(validClaims(TEST_START))
+            .setProtectedHeader({ alg: "RS512", kid: "rs512" })
+            .sign(privateKey),
+        )
+        yield* expectRefused(token, "alg_not_allowed").pipe(
+          Effect.provideService(Jwks, () => createLocalJWKSet({ keys: [key] })),
+        )
+      }),
+    layer,
+  )
+
+  effect(
     "an unknown issuer, before checking the signature",
     () =>
       Effect.flatMap(mint({ iss: "https://evil.example" }), (t) =>
@@ -299,6 +326,44 @@ describe("exchange refuses", () => {
 })
 
 describe("replay protection", () => {
+  effect(
+    "a token its policy refuses is used up, so it cannot be tried against another bundle",
+    () =>
+      Effect.gen(function* () {
+        const token = yield* mint()
+        const error = yield* Effect.flip(
+          exchange({ token, bundle: "acme/deploy", audience: AUDIENCE }),
+        )
+        expect(error).toMatchObject({ _tag: "Refused", reason: "policy_mismatch" })
+        yield* expectRefused(token, "replayed_jti")
+      }),
+    layer,
+  )
+
+  // A D1 whose inserts into `table` fail, as when D1 is overloaded.
+  const failingInserts = (table: string) =>
+    new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver) as unknown
+        return (sql: string) =>
+          target.prepare(sql.startsWith(`insert into ${table} `) ? "select * from missing" : sql)
+      },
+    })
+
+  for (const table of ["used_jti", "audit"]) {
+    effect(
+      `grants nothing when the ${table} write fails`,
+      () =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(
+            exchange({ token: yield* mint(), bundle: "acme/sync", audience: AUDIENCE }),
+          ).pipe(Effect.provideService(Db, failingInserts(table)))
+          expect(exit._tag).toBe("Failure")
+        }),
+      layer,
+    )
+  }
+
   effect(
     "keeps a used jti through the clock skew, even across the daily cleanup",
     () =>

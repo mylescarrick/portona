@@ -14,6 +14,7 @@ import type { AdminConfig } from "../src/config"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
 import { TEST_POLICIES } from "./issuer"
+import { capturingLogs } from "./logs"
 import { startMiniflare } from "./miniflare"
 
 // The admin boundary, called directly: what Access lets through must still
@@ -279,6 +280,38 @@ describe("admin API", () => {
     const read = await call({ env: maintenance })
     expect(read.status).toBe(200)
     expect(JSON.parse(read.text)).toMatchObject({ maintenance: true })
+  })
+
+  test("a submitted value never reaches the logs or an error response, even when the write fails", async () => {
+    const canary = "canary-7f3a9c"
+    const set = (body: unknown, e = env) => call({ path: "/admin/api/set", body, env: e })
+    // A D1 that refuses every write batch.
+    const failing = new Proxy(db, {
+      get: (target, prop, receiver) =>
+        prop === "batch"
+          ? () => Promise.reject(new Error("D1_ERROR: database is locked"))
+          : (Reflect.get(target, prop, receiver) as unknown),
+    })
+    const responses: Array<{ status: number; text: string }> = []
+    const logs = await capturingLogs(async () => {
+      responses.push(await set({ bundle: "acme/sync", name: "lower", value: canary }))
+      responses.push(
+        await set({ bundle: "acme/sync", name: "BIG", value: canary + "x".repeat(16 * 1024) }),
+      )
+      responses.push(
+        await set(
+          { bundle: "acme/sync", name: "LOCKED", value: canary },
+          {
+            ...env,
+            DB: failing,
+          },
+        ),
+      )
+    })
+    expect(responses.map((r) => r.status)).toEqual([400, 413, 500])
+    for (const { text } of responses) expect(text).not.toContain(canary)
+    expect(logs).toContain("admin request failed")
+    expect(logs).not.toContain(canary)
   })
 
   test("unknown API paths are 404 after the access check", async () => {

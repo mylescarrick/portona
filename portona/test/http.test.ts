@@ -5,6 +5,7 @@ import { handleExchange, MAX_BODY_BYTES } from "../src/http"
 import { Db, setSecret } from "../src/store"
 import { Jwks } from "../src/token"
 import { AUDIENCE, sign, TEST_POLICIES, TestJwks, validClaims } from "./issuer"
+import { capturingLogs } from "./logs"
 import { startMiniflare } from "./miniflare"
 
 const { db } = await startMiniflare()
@@ -103,7 +104,7 @@ describe("POST /v1/exchange", () => {
     ).toBe(1)
   })
 
-  test("rejects requests without a bearer token or a valid body before writing anything", async () => {
+  test("rejects requests without a bearer token or a valid body before using the token", async () => {
     const token = await mint()
     const cases = [
       { request: {}, status: 401 },
@@ -120,6 +121,8 @@ describe("POST /v1/exchange", () => {
       expect(await auditRowsWritten(async () => (response = await post(request)))).toBe(0)
       expect(response?.status).toBe(status)
     }
+    // The token was not used up.
+    expect((await post({ token })).status).toBe(200)
   })
 
   test("a well-formed but unsigned token is refused without an audit row", async () => {
@@ -149,6 +152,7 @@ describe("POST /v1/exchange", () => {
       expect(await auditRowsWritten(async () => ({ status } = await post({ token, body })))).toBe(0)
       expect(status).toBe(413)
     }
+    expect((await post({ token })).status).toBe(200)
   })
 
   test("in maintenance, exchanges are refused with a 503 and write nothing", async () => {
@@ -167,16 +171,50 @@ describe("POST /v1/exchange", () => {
     expect((await post({ token })).status).toBe(200)
   })
 
-  test("rate-limited requests write nothing", async () => {
+  test("rate-limited requests write nothing and leave the token usable", async () => {
+    const token = await mint()
     allowRequests = false
     try {
       let status = 0
-      const token = await mint()
       expect(await auditRowsWritten(async () => ({ status } = await post({ token })))).toBe(0)
       expect(status).toBe(429)
     } finally {
       allowRequests = true
     }
+    expect((await post({ token })).status).toBe(200)
+  })
+
+  test("a secret value reaches only a granted response, never the logs, even when decryption fails", async () => {
+    const statuses: Array<number> = []
+    const bodies: Array<string> = []
+    const logs = await capturingLogs(async () => {
+      const granted = await post({ token: await mint() })
+      expect(granted.body).toContain("emdash-1")
+      statuses.push(granted.status)
+      for (const token of [await mint({ user_id: "someone" }), "a.b.c"]) {
+        const refused = await post({ token })
+        statuses.push(refused.status)
+        bodies.push(refused.body)
+      }
+      // A row whose version no longer matches its ciphertext fails to decrypt.
+      const corrupt = (by: number) =>
+        db
+          .prepare("update secrets set version = version + ? where name = 'EMDASH_TOKEN'")
+          .bind(by)
+          .run()
+      await corrupt(1)
+      try {
+        const failed = await post({ token: await mint() })
+        statuses.push(failed.status)
+        bodies.push(failed.body)
+      } finally {
+        await corrupt(-1)
+      }
+    })
+    expect(statuses).toEqual([200, 403, 403, 500])
+    for (const body of bodies) expect(body).not.toContain("emdash-1")
+    expect(logs).toContain("exchange failed")
+    expect(logs).not.toContain("emdash-1")
   })
 
   test("an unreachable JWKS is a 503", async () => {

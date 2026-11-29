@@ -157,7 +157,40 @@ test("the client runs a command with the requested secrets only and passes its e
   expect(await client()).toBe(7)
 })
 
-test("in a GitHub Actions job, the client exchanges the job's OIDC token", async () => {
+// The broker-run CLI as a GitHub Actions job runs it, with the job's token
+// endpoint at `github`. Returns its exit code and everything it printed.
+const brokerRun = async (options: { url: string; github: string; command: Array<string> }) => {
+  const cli = Bun.spawn(
+    [
+      process.execPath,
+      join(pkg, "client/broker-run.ts"),
+      "--bundle",
+      "acme/deploy",
+      "--env",
+      "DEPLOY_KEY",
+      "--",
+      ...options.command,
+    ],
+    {
+      env: {
+        BROKER_URL: options.url,
+        BROKER_AUDIENCE: AUDIENCE,
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${options.github}/token?api-version=2.0`,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [code, stdout, stderr] = await Promise.all([
+    cli.exited,
+    new Response(cli.stdout).text(),
+    new Response(cli.stderr).text(),
+  ])
+  return { code, output: stdout + stderr }
+}
+
+test("in a GitHub Actions job, the broker-run CLI exchanges the job's OIDC token and prints no secret", async () => {
   // GitHub's token endpoint, as a job with id-token: write sees it.
   const seen: Array<{ auth: string | null; audience: string | null }> = []
   const github = Bun.serve({
@@ -168,25 +201,36 @@ test("in a GitHub Actions job, the client exchanges the job's OIDC token", async
       return Response.json({ value: await sign({ ...githubClaims(Date.now()), aud: audience! }) })
     },
   })
-  const saved = { ...process.env }
-  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = `http://localhost:${github.port}/token?api-version=2.0`
-  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "request-token"
+  // A stand-in for Portona refusing, with a reply the CLI must not echo.
+  const refusing = Bun.serve({
+    port: 0,
+    fetch: () => new Response("refused canary-reply-41d2", { status: 403 }),
+  })
   try {
-    const code = await client({
-      bundle: "acme/deploy",
-      names: ["DEPLOY_KEY"],
-      mintToken: undefined,
+    const granted = await brokerRun({
+      url,
+      github: `http://localhost:${github.port}`,
       command: [
         process.execPath,
         "-e",
         "process.exit(process.env.DEPLOY_KEY === 'deploy-1' ? 7 : 1)",
       ],
     })
-    expect(code).toBe(7)
+    expect(granted).toEqual({ code: 7, output: "" })
     expect(seen).toEqual([{ auth: "Bearer request-token", audience: AUDIENCE }])
+
+    const refused = await brokerRun({
+      url: `http://localhost:${refusing.port}`,
+      github: `http://localhost:${github.port}`,
+      command: [process.execPath, "-e", "console.log('sentinel: the command ran')"],
+    })
+    expect(refused.code).toBe(1)
+    expect(refused.output).toContain("Portona refused acme/deploy: HTTP 403")
+    expect(refused.output).not.toContain("canary-reply-41d2")
+    expect(refused.output).not.toContain("sentinel")
   } finally {
-    process.env = saved
     await github.stop()
+    await refusing.stop()
   }
 })
 
@@ -253,13 +297,19 @@ test("every path outside the public ones needs Access, however it is spelt", asy
     "/Healthz",
     "/v1/Exchange",
     "/nope",
-    // Runtimes may collapse the empty segment before the Worker sees it.
+    // Runtimes may collapse a leading empty segment before the Worker sees it.
     "//admin",
   ]) {
     expect([path, (await at(path)).status]).toEqual([path, 403])
   }
   // Paths the router could read differently from the gate are refused outright.
-  for (const path of ["/%61dmin", "/%2561dmin", "/x/..%2Fadmin", "/admin%2Fapi/bundles"]) {
+  for (const path of [
+    "/%61dmin",
+    "/%2561dmin",
+    "/x/..%2Fadmin",
+    "/admin%2Fapi/bundles",
+    "/admin//api/bundles",
+  ]) {
     expect([path, (await at(path)).status]).toEqual([path, 400])
   }
   for (const path of ["/", "/healthz"]) expect([path, (await at(path)).status]).toEqual([path, 200])
