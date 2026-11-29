@@ -15,8 +15,10 @@ jobs:
       # not as GitHub releases, so install from there.
       - run: npm install -g "$(jq -r .packageManager package.json)"
       - run: bun install --frozen-lockfile
-      - run: bun run types
-      - run: bun check
+      - run: bun run --cwd portona types
+      - run: bun run --cwd site types
+      - run: bun check .
       - run: bun lint
       - run: bun fmt --check
       - run: bun test
+      - run: bun run --cwd site build

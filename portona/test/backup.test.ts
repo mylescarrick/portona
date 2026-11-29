@@ -1,10 +1,13 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import { join } from "node:path"
 import { backupSecrets, Backups, BACKUP_RETENTION_DAYS, deleteOldBackups } from "../src/backup"
 import { decrypt, importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, loadBundle, setSecret } from "../src/store"
 import { effect, TEST_START } from "./effect"
 import { startMiniflare } from "./miniflare"
+
+const restoreCli = join(import.meta.dir, "../bin/portona-restore.ts")
 
 // A backup taken by the cron restores, with the CLI a deployment runs, into an
 // empty D1, and every value decrypts, including rows from a previous key.
@@ -51,7 +54,7 @@ effect(
       // Restore with the CLI, as a deployment would.
       const file = `${process.env.TMPDIR ?? "/tmp"}/portona-backup-${crypto.randomUUID()}.json`
       yield* Effect.promise(() => Bun.write(file, text))
-      const cli = Bun.spawnSync(["bun", "bin/portona-restore.ts", file])
+      const cli = Bun.spawnSync(["bun", restoreCli, file])
       expect(cli.exitCode).toBe(0)
       const batch = JSON.parse(cli.stdout.toString()) as Array<{ sql: string; params: string[] }>
       yield* Effect.promise(() =>
@@ -120,7 +123,7 @@ effect(
     Effect.promise(async () => {
       const file = `${process.env.TMPDIR ?? "/tmp"}/not-a-backup-${crypto.randomUUID()}.json`
       await Bun.write(file, JSON.stringify({ secrets: [] }))
-      const cli = Bun.spawnSync(["bun", "bin/portona-restore.ts", file])
+      const cli = Bun.spawnSync(["bun", restoreCli, file])
       expect(cli.exitCode).toBe(1)
       expect(cli.stdout.toString()).toBe("")
     }),

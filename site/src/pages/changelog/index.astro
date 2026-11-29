@@ -1,0 +1,35 @@
+---
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro"
+import { render } from "astro:content"
+import { formatDate, releases } from "../../lib/changelog"
+
+const entries = await Promise.all(
+  (await releases()).map(async (entry) => ({ entry, ...(await render(entry)) })),
+)
+---
+
+<StarlightPage
+  frontmatter={{
+    title: "Changelog",
+    description: "What changed in each Portona release.",
+  }}
+  headings={entries.map(({ entry }) => ({
+    depth: 2,
+    slug: entry.data.version,
+    text: `${entry.data.version} · ${entry.data.title}`,
+  }))}
+>
+  {
+    entries.map(({ entry, Content }) => (
+      <section class="changelog-entry">
+        <h2 id={entry.data.version}>
+          <a href={`/changelog/${entry.data.version}/`}>{entry.data.version}</a> · {entry.data.title}
+        </h2>
+        <p class="changelog-meta">
+          <time datetime={entry.data.date.toISOString()}>{formatDate(entry.data.date)}</time>
+        </p>
+        <Content />
+      </section>
+    ))
+  }
+</StarlightPage>

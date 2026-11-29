@@ -1,0 +1,27 @@
+---
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro"
+import { render } from "astro:content"
+import { formatDate, releases } from "../../lib/changelog"
+
+export async function getStaticPaths() {
+  return (await releases()).map((entry) => ({ params: { version: entry.data.version }, props: { entry } }))
+}
+
+const { entry } = Astro.props
+const { Content, headings } = await render(entry)
+---
+
+<StarlightPage
+  frontmatter={{
+    title: `${entry.data.version}: ${entry.data.title}`,
+    description: entry.data.summary,
+  }}
+  headings={headings}
+>
+  <p class="changelog-meta">
+    <time datetime={entry.data.date.toISOString()}>{formatDate(entry.data.date)}</time> ·
+    <a href="/changelog/">All releases</a> ·
+    <a href={`https://github.com/mylescarrick/portona/releases/tag/${entry.data.version}`}>GitHub release</a>
+  </p>
+  <Content />
+</StarlightPage>

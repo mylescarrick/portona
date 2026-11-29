@@ -1,0 +1,59 @@
+/* Portona's palette (see portona/src/styles.css): charcoal text, off-white
+   surfaces, Braun orange as the one accent. */
+:root {
+  --sl-font: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --sl-color-accent-low: #3a1a0e;
+  --sl-color-accent: #e0602f;
+  --sl-color-accent-high: #f6c9b6;
+  --sl-color-white: #fcfbf9;
+  --sl-color-gray-1: #ecebe7;
+  --sl-color-gray-2: #c9c7c1;
+  --sl-color-gray-3: #9d9a93;
+  --sl-color-gray-4: #67655f;
+  --sl-color-gray-5: #45433e;
+  --sl-color-gray-6: #2c2a26;
+  --sl-color-black: #1a1815;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #f6dfd5;
+  --sl-color-accent: #cc461a;
+  --sl-color-accent-high: #7a2a0f;
+  --sl-color-white: #221f1a;
+  --sl-color-gray-1: #2c2a26;
+  --sl-color-gray-2: #45433e;
+  --sl-color-gray-3: #67655f;
+  --sl-color-gray-4: #9d9a93;
+  --sl-color-gray-5: #e3e1dc;
+  --sl-color-gray-6: #f1f0ec;
+  --sl-color-gray-7: #f7f6f3;
+  --sl-color-black: #fcfbf9;
+}
+
+/* Quiet type: titles are medium weight, never bold. */
+.sl-markdown-content :is(h1, h2, h3, h4),
+h1#_top {
+  font-weight: 500;
+}
+
+/* Changelog: screenshots framed like cards. Name phone captures phone-*.png
+   so they show at phone width. */
+.changelog-meta {
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-3);
+}
+.sl-markdown-content .changelog-entry + .changelog-entry {
+  margin-top: 3rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--sl-color-hairline);
+}
+.sl-markdown-content img {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.75rem;
+}
+.sl-markdown-content img[src*="phone-"] {
+  max-width: min(100%, 20rem);
+}

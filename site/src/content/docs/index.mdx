@@ -1,0 +1,35 @@
+---
+title: Portona
+description: An OIDC secrets broker on Cloudflare Workers. A short-lived workload token goes in, and a bundle of secrets comes out.
+---
+
+import ArchitectureDiagram from "../../components/ArchitectureDiagram.astro"
+
+Portona trades a short-lived OIDC token from an automated workload for a bundle of secrets, so no
+long-lived credential has to be stored where the workload runs. It runs on Cloudflare Workers, and
+keeps secrets encrypted in D1.
+
+It's named after Portunus, the Roman god of keys and doors.
+
+**Status:** early prototype. The first issuer is Amp (`amp orb id-token`).
+
+<ArchitectureDiagram />
+
+## How it works
+
+1. A workload in an Amp orb runs `broker-run`, which mints a 60-second token scoped to its project.
+2. Portona checks the token's signature, issuer, audience and expiry, and records it so it can't be
+   used again.
+3. It finds the policy for the requested bundle. The token's user and project must match it exactly.
+4. It decrypts the bundle's secrets, writes an audit row, and returns them.
+5. `broker-run` runs your command with only the secrets you named in its environment.
+
+Policies live in code in your deployment repository, and change only through a reviewed commit and
+a deploy. Secret values are set on the admin page and are never shown again.
+
+## Where to go next
+
+- [Deploying your own](/deploying/): set up a deployment repository.
+- [Using a bundle](/using-a-bundle/): run a command with secrets from an orb.
+- [Architecture and security](/architecture-and-security/): every part, flow and safeguard.
+- [Changelog](/changelog/): what changed in each release.

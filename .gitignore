@@ -6,3 +6,4 @@
 .wrangler
 dist
 node_modules
+.astro

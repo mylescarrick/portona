@@ -1,0 +1,246 @@
+---
+// Portona's parts and the exchange path. Draws a wide layout at 600px and up,
+// and a tall one for phones.
+---
+
+<figure class="arch not-content">
+  <svg
+    role="img"
+    aria-label="Portona architecture: an Amp orb exchanges a token with the Portona Worker, which verifies it against Amp's keys, checks the policy, and decrypts secrets from D1 with the master key. Admins reach the Worker through Cloudflare Access. The deployment repository supplies policies and bindings. A daily cron backs up encrypted rows to R2."
+  ></svg>
+  <figcaption class="legend">
+    <span><i></i>Exchange: token in, secrets out</span>
+    <span><i class="muted"></i>Admin, deploy and cron</span>
+  </figcaption>
+</figure>
+
+<style>
+  .arch {
+    margin: 1.5rem 0;
+    color: var(--sl-color-white);
+    font-family: var(--sl-font);
+  }
+  .arch svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .arch :global(.node rect) {
+    fill: var(--sl-color-black);
+    stroke: var(--sl-color-gray-5);
+    stroke-width: 1;
+  }
+  .arch :global(.node.hot rect) {
+    stroke: var(--sl-color-accent);
+    stroke-width: 1.5;
+  }
+  .arch :global(.name) {
+    font-size: 12px;
+    fill: var(--sl-color-white);
+  }
+  .arch :global(.sub) {
+    font-size: 11px;
+    fill: var(--sl-color-gray-3);
+  }
+  .arch :global(.group rect) {
+    fill: none;
+    stroke: var(--sl-color-gray-4);
+    stroke-dasharray: 3 3;
+  }
+  .arch :global(.group text) {
+    font-size: 11px;
+    fill: var(--sl-color-gray-3);
+  }
+  .arch :global(.edge) {
+    fill: none;
+    stroke: var(--sl-color-gray-3);
+    stroke-width: 1;
+  }
+  .arch :global(.edge.hot) {
+    stroke: var(--sl-color-accent);
+    stroke-width: 2;
+  }
+  .arch :global(.label) {
+    font-size: 11px;
+    fill: var(--sl-color-gray-3);
+    paint-order: stroke;
+    stroke: var(--sl-color-black);
+    stroke-width: 3px;
+  }
+  .arch :global(.label.hot) {
+    fill: var(--sl-color-accent);
+  }
+  .arch :global(.arrow) {
+    fill: var(--sl-color-gray-3);
+  }
+  .arch :global(.arrow.hot) {
+    fill: var(--sl-color-accent);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--sl-color-gray-3);
+  }
+  .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .legend i {
+    display: inline-block;
+    width: 16px;
+    border-top: 2px solid var(--sl-color-accent);
+  }
+  .legend i.muted {
+    border-top: 1px solid var(--sl-color-gray-3);
+  }
+</style>
+
+<script>
+  type Box = [number, number, number, number]
+  type Edge = { p: Array<[number, number]>; l: string; at: [number, number]; a?: string; hot?: 1 }
+  type Layout = {
+    W: number
+    H: number
+    group: [number, number, number, number, string]
+    nodes: Record<string, Box>
+    edges: Array<Edge>
+    subs?: Record<string, string>
+  }
+
+  const N: Record<string, [string, string]> = {
+    orb: ["Amp orb", "runs broker-run"],
+    browser: ["Admin's browser", "allowlisted email"],
+    deploy: ["Deployment repo", "policies and config"],
+    access: ["Cloudflare Access", "guards /admin"],
+    key: ["Master key", "Worker secret"],
+    worker: ["Portona Worker", "verifies, checks policy, decrypts"],
+    jwks: ["Amp JWKS", "signs Amp tokens"],
+    d1: ["D1", "ciphertext and audit"],
+    r2: ["R2", "encrypted backups"],
+  }
+  const HOT = new Set(["orb", "worker", "jwks", "d1", "key"])
+  const WIDE: Layout = {
+    W: 740,
+    H: 330,
+    group: [210, 0, 330, 320, "Cloudflare account"],
+    nodes: {
+      browser: [0, 20, 170, 48],
+      access: [230, 20, 135, 48],
+      key: [385, 20, 135, 48],
+      orb: [0, 124, 170, 48],
+      worker: [230, 120, 290, 56],
+      jwks: [600, 124, 140, 48],
+      deploy: [0, 248, 170, 48],
+      d1: [230, 248, 135, 48],
+      r2: [385, 248, 135, 48],
+    },
+    edges: [
+      { p: [[170, 44], [230, 44]], l: "sign in", at: [200, 38] },
+      { p: [[297, 68], [297, 120]], l: "signed JWT", at: [303, 98], a: "start" },
+      { p: [[452, 68], [452, 120]], l: "decrypts", at: [458, 98], a: "start", hot: 1 },
+      { p: [[170, 148], [230, 148]], l: "token", at: [200, 142], hot: 1 },
+      { p: [[230, 160], [170, 160]], l: "secrets", at: [174, 174], a: "start", hot: 1 },
+      { p: [[520, 148], [600, 148]], l: "fetch keys", at: [560, 142], hot: 1 },
+      { p: [[170, 272], [216, 272], [216, 170], [230, 170]], l: "cf deploy", at: [210, 236], a: "end" },
+      { p: [[297, 176], [297, 248]], l: "rows", at: [303, 216], a: "start", hot: 1 },
+      { p: [[452, 176], [452, 248]], l: "daily cron", at: [458, 216], a: "start" },
+    ],
+  }
+  const NARROW: Layout = {
+    W: 360,
+    H: 540,
+    subs: { worker: "verifies, decrypts" },
+    group: [190, 86, 170, 418, "Cloudflare"],
+    nodes: {
+      browser: [0, 20, 160, 48],
+      access: [200, 104, 150, 48],
+      orb: [0, 196, 160, 48],
+      worker: [200, 196, 150, 72],
+      deploy: [0, 300, 160, 48],
+      key: [0, 400, 160, 48],
+      jwks: [0, 480, 160, 48],
+      d1: [200, 330, 150, 48],
+      r2: [200, 440, 150, 48],
+    },
+    edges: [
+      { p: [[160, 44], [275, 44], [275, 104]], l: "sign in", at: [210, 38] },
+      { p: [[275, 152], [275, 196]], l: "signed JWT", at: [281, 178], a: "start" },
+      { p: [[160, 208], [200, 208]], l: "token", at: [162, 202], a: "start", hot: 1 },
+      { p: [[200, 220], [160, 220]], l: "secrets", at: [161, 234], a: "start", hot: 1 },
+      { p: [[160, 324], [176, 324], [176, 248], [200, 248]], l: "cf deploy", at: [170, 292], a: "end" },
+      { p: [[160, 424], [184, 424], [184, 256], [200, 256]], l: "decrypts", at: [176, 392], a: "end", hot: 1 },
+      { p: [[200, 264], [192, 264], [192, 504], [160, 504]], l: "fetch keys", at: [186, 472], a: "end", hot: 1 },
+      { p: [[260, 268], [260, 330]], l: "rows", at: [266, 302], a: "start", hot: 1 },
+      { p: [[340, 268], [340, 280], [355, 280], [355, 464], [350, 464]], l: "daily cron", at: [349, 420], a: "end" },
+    ],
+  }
+
+  const NS = "http://www.w3.org/2000/svg"
+  const el = (tag: string, attrs: Record<string, string | number>, text?: string) => {
+    const e = document.createElementNS(NS, tag)
+    for (const k in attrs) e.setAttribute(k, String(attrs[k]))
+    if (text != null) e.textContent = text
+    return e
+  }
+
+  const draw = (svg: SVGSVGElement, lay: Layout) => {
+    svg.replaceChildren()
+    svg.setAttribute("viewBox", `0 0 ${lay.W} ${lay.H}`)
+    svg.style.maxWidth = `${lay.W}px`
+    const defs = el("defs", {})
+    for (const [id, cls] of [["arch-a", "arrow"], ["arch-ah", "arrow hot"]]) {
+      const m = el("marker", {
+        id,
+        viewBox: "0 0 8 8",
+        refX: 7,
+        refY: 4,
+        markerWidth: 7,
+        markerHeight: 7,
+        markerUnits: "userSpaceOnUse",
+        orient: "auto",
+      })
+      m.append(el("path", { d: "M0,0 L8,4 L0,8 z", class: cls! }))
+      defs.append(m)
+    }
+    svg.append(defs)
+    const [gx, gy, gw, gh, gl] = lay.group
+    const g = el("g", { class: "group" })
+    g.append(el("rect", { x: gx, y: gy, width: gw, height: gh, rx: 8 }), el("text", { x: gx + 8, y: gy + 14 }, gl))
+    svg.append(g)
+    for (const e of lay.edges) {
+      svg.append(
+        el("polyline", {
+          class: e.hot ? "edge hot" : "edge",
+          points: e.p.map((p) => p.join(",")).join(" "),
+          "marker-end": `url(#${e.hot ? "arch-ah" : "arch-a"})`,
+        }),
+      )
+    }
+    for (const id in lay.nodes) {
+      const [x, y, w, h] = lay.nodes[id]!
+      const n = el("g", { class: HOT.has(id) ? "node hot" : "node" })
+      n.append(el("rect", { x, y, width: w, height: h, rx: 6 }))
+      n.append(el("text", { class: "name", x: x + 10, y: y + h / 2 - 3 }, N[id]![0]))
+      n.append(el("text", { class: "sub", x: x + 10, y: y + h / 2 + 12 }, lay.subs?.[id] ?? N[id]![1]))
+      svg.append(n)
+    }
+    for (const e of lay.edges) {
+      svg.append(
+        el("text", { class: e.hot ? "label hot" : "label", x: e.at[0], y: e.at[1], "text-anchor": e.a ?? "middle" }, e.l),
+      )
+    }
+  }
+
+  for (const svg of document.querySelectorAll<SVGSVGElement>(".arch svg")) {
+    let current: Layout | undefined
+    new ResizeObserver(([entry]) => {
+      const next = entry!.contentRect.width >= 600 ? WIDE : NARROW
+      if (next !== current) draw(svg, (current = next))
+    }).observe(svg.parentElement!)
+  }
+</script>

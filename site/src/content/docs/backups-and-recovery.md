@@ -1,0 +1,49 @@
+---
+title: Backups and recovery
+description: Daily encrypted backups to R2, the maintenance switch, and how to restore.
+---
+
+A daily cron writes every secrets row, still encrypted, to the `BACKUPS` bucket as
+`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. It also prunes audit rows and
+expired token records. D1 Time Travel keeps a further 30 days of history.
+
+:::caution[Keep every master key]
+Keep every master key for as long as a backup may need it. Each row records the id of the key that
+encrypted it (the first 16 hex digits of the key's SHA-256). After rotating, archive the old key
+with its id for at least 90 days.
+:::
+
+## Maintenance
+
+With `PORTONA_MAINTENANCE: bindings.text("on")` in the deployment's config, the Worker refuses
+exchanges (503) and admin changes, and writes nothing to D1 for them. The admin page shows a banner.
+It's a binding rather than a database row, so restoring or rolling back the database can't turn it
+off. Remove it and deploy to reopen.
+
+## Recovering
+
+1. **Turn maintenance on** and deploy. Check that `POST /v1/exchange` returns 503.
+2. **Recover**, in one of three ways:
+   - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret replaces
+     the row of the same bundle and name; other rows, and the record of used tokens, are kept. The
+     batch runs as one transaction and adds a `restore` audit row.
+
+     ```sh
+     bunx portona-restore backups/2026-11-28.json > restore.json
+     bunx cf d1 query <database-id> --batch @restore.json
+     ```
+
+   - **Restore into a fresh database**, to get exactly the backup's rows: create a D1 database,
+     apply the migrations, run the same two commands against it, then point `DB` at it.
+   - **Roll back with Time Travel** (`cf d1 time-travel restore`), which rolls back every table.
+
+3. **Keep maintenance on for 61 minutes** (the longest token lifetime plus clock skew) after a fresh
+   database or a Time Travel rollback. Both lose the record of which tokens were already used, so a
+   token used before the recovery could otherwise be replayed until it expires. An in-place restore
+   keeps that record and can reopen once checked.
+4. **Check the keys.** The Worker decrypts rows under `BROKER_MASTER_KEY` and
+   `BROKER_MASTER_KEY_PREVIOUS` only. On the admin page, Master key lists the key ids in use. If a
+   restore brought back rows under an archived key, set the two keys to match, re-encrypt (see
+   [Rotating the master key](/rotating-the-master-key/)), and confirm no rows remain on the older key
+   before switching keys again.
+5. **Turn maintenance off** and deploy.

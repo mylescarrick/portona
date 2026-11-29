@@ -27,4 +27,5 @@ fi
 bun --revision
 
 time bun install --frozen-lockfile
-time bun run types
+time bun run --cwd portona types
+time bun run --cwd site types

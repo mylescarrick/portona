@@ -9,15 +9,15 @@ description: "Portona's visual design language: a calm, neutral, dense dashboard
 
 ## Stack
 
-- shadcn/ui, style `radix-nova`, configured in `components.json`. Add components with `bunx shadcn@4.23.1 add <name> -y`; they land in `src/components/ui` and are ours to edit. Compose them; do not hand-roll a button, input, dialog, select, tabs or table that shadcn has.
-- Tailwind CSS v4. Theme tokens live in `src/styles.css`; there is no `tailwind.config`. Use token classes (`bg-card`, `text-muted-foreground`, `border-border`) rather than raw palette colours such as `zinc-500`.
+- shadcn/ui, style `radix-nova`, configured in `portona/components.json`. Add components with `bunx shadcn@4.23.1 add <name> -y`; run it in `portona/`; they land in `portona/src/components/ui` and are ours to edit. Compose them; do not hand-roll a button, input, dialog, select, tabs or table that shadcn has.
+- Tailwind CSS v4. Theme tokens live in `portona/src/styles.css`; there is no `tailwind.config`. Use token classes (`bg-card`, `text-muted-foreground`, `border-border`) rather than raw palette colours such as `zinc-500`.
 - Icons: `lucide-react` only, imported per icon (`import { KeyRound } from "lucide-react"`). shadcn components already use it.
 - Fonts: Geist for text and Geist Mono for machine values, both self-hosted through `@fontsource-variable`.
 - Class merging: `cn` from `@/lib/utils`.
 
 ## Palette
 
-Rams/Braun colours, defined as tokens in `src/styles.css`: charcoal `#221f1a` for text, Braun orange `#cc461a` as `primary` (the one main button per view, as in outlearn), `brand` and `warning`, and signal red `#c02820` as `destructive`. The greys come from the same family but are lifted and desaturated (`background #fcfbf9`, `muted #f1f0ec`, `border #e3e1dc`, `muted-foreground #67655f`), so surfaces read off-white, not beige. Keep it that way: when adding a grey, stay close to neutral rather than reaching for the warmer originals (`#f2efe9`, `#e9e5dc`). `success` (`#3d7a4f`) and `info` (`#36679a`) are muted to sit beside them.
+Rams/Braun colours, defined as tokens in `portona/src/styles.css`: charcoal `#221f1a` for text, Braun orange `#cc461a` as `primary` (the one main button per view, as in outlearn), `brand` and `warning`, and signal red `#c02820` as `destructive`. The greys come from the same family but are lifted and desaturated (`background #fcfbf9`, `muted #f1f0ec`, `border #e3e1dc`, `muted-foreground #67655f`), so surfaces read off-white, not beige. Keep it that way: when adding a grey, stay close to neutral rather than reaching for the warmer originals (`#f2efe9`, `#e9e5dc`). `success` (`#3d7a4f`) and `info` (`#36679a`) are muted to sit beside them.
 
 ## Principles
 

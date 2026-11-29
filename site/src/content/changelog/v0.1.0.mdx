@@ -1,0 +1,21 @@
+---
+version: v0.1.0
+date: 2026-11-28T07:55:33Z
+title: First release
+summary: The exchange endpoint, broker-run, and the release tarball that deployment repositories install.
+---
+
+The first working broker: a workload in an Amp orb trades a 60-second token for a bundle of secrets.
+
+- **`POST /v1/exchange`.** Verifies an Amp workload token (RS256, issuer, audience, expiry, at most a
+  one-hour lifetime), records its `jti` so it works once, matches it against the bundle's policy,
+  and returns the decrypted secrets. Every refusal is the same 403.
+- **`broker-run`.** Mints the token with `amp orb id-token`, exchanges it, and runs a command with
+  the secrets in its environment. It has no dependencies beyond Bun.
+- **Encryption at rest.** Secrets are stored in D1 under AES-256-GCM, with the bundle, name and
+  version bound in as authenticated data.
+- **Deployments live elsewhere.** Policies and Cloudflare settings moved out to deployment
+  repositories, which install the release tarball and run `portona-assemble`. Policies decode
+  strictly, so a misspelt claim fails the build. The tarball ships the migrations too.
+- **Review fixes** before release: the replay window, requiring `token_use: "exchanged"`, JWKS
+  errors, write races, and a byte-order mark in request bodies.

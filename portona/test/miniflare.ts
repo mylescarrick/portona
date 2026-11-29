@@ -1,6 +1,9 @@
 import { afterAll } from "bun:test"
 import { Glob } from "bun"
 import { Miniflare } from "miniflare"
+import { join } from "node:path"
+
+const pkg = join(import.meta.dir, "..")
 
 // Real workerd-backed D1 and R2 for tests, with every migration applied.
 // Call once per test file; it disposes after the file's tests.
@@ -28,7 +31,7 @@ export async function startMiniflare() {
 }
 
 export async function applyMigrations(db: D1Database) {
-  const files = [...new Glob("migrations/*.sql").scanSync()].sort()
+  const files = [...new Glob("migrations/*.sql").scanSync({ cwd: pkg, absolute: true })].sort()
   for (const file of files) {
     const sql = (await Bun.file(file).text()).replace(/--.*$/gm, "")
     const statements = sql.split(";").filter((s) => s.trim())

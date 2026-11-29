@@ -4,6 +4,7 @@ import { Effect, Layer } from "effect"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { statSync } from "node:fs"
+import { join } from "node:path"
 import { BrokerError, run } from "../client/broker-run"
 import { importMasterKey, MasterKeys } from "../src/crypto"
 import { Db, setSecret } from "../src/store"
@@ -15,14 +16,18 @@ import { applyMigrations } from "./miniflare"
 // Amp's JWKS is served from the test issuer by intercepting the Worker's
 // outbound fetch.
 
-const out = ".cloudflare/output/v1/workers/default"
+const pkg = join(import.meta.dir, "..")
+const out = join(pkg, ".cloudflare/output/v1/workers/default")
 const mtime = (path: string) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0
 const newestSource = Math.max(
-  ...[...new Glob("src/**/*.{ts,tsx}").scanSync()].map(mtime),
-  mtime("cloudflare.config.ts"),
+  ...[...new Glob("src/**/*.{ts,tsx}").scanSync({ cwd: pkg, absolute: true })].map(mtime),
+  mtime(join(pkg, "cloudflare.config.ts")),
 )
 if (mtime(`${out}/bundle/index.js`) < newestSource) {
-  const build = Bun.spawnSync(["bunx", "cf", "build"], { env: { ...process.env, CF_QUIET: "1" } })
+  const build = Bun.spawnSync(["bunx", "cf", "build"], {
+    cwd: pkg,
+    env: { ...process.env, CF_QUIET: "1" },
+  })
   if (build.exitCode !== 0) throw new Error(`cf build failed\n${build.stderr.toString()}`)
 }
 

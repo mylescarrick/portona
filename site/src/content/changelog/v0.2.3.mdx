@@ -1,0 +1,16 @@
+---
+version: v0.2.3
+date: 2026-11-28T22:20:35Z
+title: Replace a secret in place
+summary: Each secret row gets a Replace action that asks only for the new value.
+---
+
+Each secret row has a Replace action beside Delete. It opens the secret form with the bundle and
+name fixed, asking only for the new value, and the secret's version goes up by one. Bundles that no
+policy names any longer get no Replace, since setting a secret there is refused.
+
+![Secret rows on a phone, each with Replace and Delete](./v0.2.3/phone-rows.png)
+
+![Replacing EMDASH_TOKEN: only the new value is asked for](./v0.2.3/phone-replace.png)
+
+![Secret rows on desktop: acme/retired, which no policy names, has only Delete](./v0.2.3/desktop-rows.png)
