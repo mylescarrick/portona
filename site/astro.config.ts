@@ -3,7 +3,7 @@ import { defineConfig } from "astro/config"
 
 export default defineConfig({
   // Where the site is served; change it when the site moves to its own domain.
-  site: "https://portona-docs.mylescarrick.workers.dev",
+  site: "https://portona-docs.portona.workers.dev",
   integrations: [
     starlight({
       title: "Portona",

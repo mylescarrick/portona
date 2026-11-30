@@ -17,9 +17,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The docs push below needs history to prove it's a fast-forward.
-          fetch-depth: 0
       - run: npm install -g "$(jq -r .packageManager package.json)"
       - run: bun install --frozen-lockfile
       - name: Tag matches portona/package.json
@@ -35,7 +32,33 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" portona/portona-*.tgz --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
-      # Cloudflare Workers Builds deploys the docs site from the docs branch, so
-      # the site changes only once a release is published. A fast-forward only:
-      # an older tag can't move it back.
-      - run: git push origin "HEAD:refs/heads/docs"
+
+  # The docs site changes only once a release is published. The token is an
+  # account-owned Cloudflare API token scoped to the portona-docs Worker alone
+  # (Editor), kept in the docs environment, which admits only v* tags. It
+  # can't reach the Portona Workers in the same account.
+  docs:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: docs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # A patch to an older line, such as v0.4.2 after v0.5.0, must not roll
+      # the site back.
+      - name: Only the newest release deploys the docs
+        id: newest
+        run: |
+          newest=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          echo "deploy=$([ "$newest" = "$GITHUB_REF_NAME" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "newest tag: $newest"
+      - if: steps.newest.outputs.deploy == 'true'
+        run: npm install -g "$(jq -r .packageManager package.json)"
+      - if: steps.newest.outputs.deploy == 'true'
+        run: bun install --frozen-lockfile
+      - if: steps.newest.outputs.deploy == 'true'
+        run: bun run --cwd site deploy -- --message "$GITHUB_REF_NAME"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

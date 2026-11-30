@@ -85,15 +85,21 @@ amp orb service start site-preview --port 4321 --command 'cd /home/user/workspac
 
 ## Deploy the site
 
-The site deploys itself with the release. Once the Release workflow publishes the tarball, it
-fast-forwards the `docs` branch on GitHub to the tagged commit, and Cloudflare Workers Builds, in
-the account that holds `portona-docs`, builds and deploys that branch. Nobody's login is involved.
+The site deploys itself with the release. Once the Release workflow publishes the tarball, its
+`docs` job builds the site and deploys it with a Cloudflare token scoped to the `portona-docs`
+Worker alone, kept in the GitHub `docs` environment. Only the newest tag deploys, so a patch to an
+older line doesn't roll the site back. Nobody's login is involved.
 
-1. Check the Release run's last step, `git push origin "HEAD:refs/heads/docs"`, succeeded.
-2. Fetch the new entry's page on the URL that matches `site` in `site/astro.config.ts`, every
-   minute for up to ten, until it returns 200 with the entry's title.
-3. If it never does, ask the user to look at the build under **Workers & Pages** > `portona-docs` >
-   **Deployments** in the Cloudflare dashboard. Deploy by hand, below, only if they ask.
+1. Check the Release run's `docs` job succeeded (`gh run view <id> -R mylescarrick/portona`).
+2. Fetch the new entry's page on the URL that matches `site` in `site/astro.config.ts`, and check
+   it returns 200 with the entry's title.
+3. If the job failed, read its log. A 401 or 403 from Cloudflare means the token expired or was
+   revoked: ask the user to replace it (see below). Deploy by hand only if they ask.
+
+The token is an account-owned API token (**Manage Account** > **Account API Tokens**), scoped to
+**Specified Workers**: `portona-docs`, role **Editor**. The user sets it with
+`gh secret set CLOUDFLARE_API_TOKEN --env docs -R mylescarrick/portona`, typed at the prompt, never
+pasted into a thread. The account ID is the `docs` environment's `CLOUDFLARE_ACCOUNT_ID` variable.
 
 ### Deploying by hand
 

@@ -21,9 +21,9 @@ Run from the root:
   work on tests.
 - `bun run --cwd site dev` serves the site; `bun run --cwd site build` builds it to `site/dist`.
 - The site deploys as the assets-only Worker `portona-docs` (`site/cloudflare.config.ts`), on
-  workers.dev until it gets a domain. A published release fast-forwards the `docs` branch
-  (`release.yml`), and Cloudflare Workers Builds deploys that branch, so the site changes only with
-  a release. `bun run --cwd site deploy` deploys by hand; the `writing-changelog` skill says when.
+  workers.dev until it gets a domain. The Release workflow's `docs` job deploys it once a release
+  is published, with a Cloudflare token scoped to that one Worker, so the site changes only with a
+  release. `bun run --cwd site deploy` deploys by hand; the `writing-changelog` skill says when.
 
 ## Site
 
