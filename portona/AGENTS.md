@@ -67,6 +67,13 @@ environment with an ID first checks it against the environment ledger (`recordEn
 `src/ledger.ts`), after the token or admin is verified. A conflict is refused, never repaired: only
 `portona-ledger retire` changes a name's ID.
 
+## Keys
+
+`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): it saves the key to
+1Password, reads it back, and only then sets the Worker secret. Keys travel to `op` and `cf` on
+stdin, never as arguments, and are never printed. Never let a key reach a Worker before a copy is
+saved, and never replace an existing wrapping key.
+
 ## Migrations
 
 Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps

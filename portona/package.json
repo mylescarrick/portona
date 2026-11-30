@@ -10,7 +10,8 @@
     "portona-assemble": "bin/portona-assemble.ts",
     "broker-run": "client/broker-run.ts",
     "portona-restore": "bin/portona-restore.ts",
-    "portona-ledger": "bin/portona-ledger.ts"
+    "portona-ledger": "bin/portona-ledger.ts",
+    "portona-keys": "bin/portona-keys.ts"
   },
   "exports": {
     "./config": "./src/config.ts"

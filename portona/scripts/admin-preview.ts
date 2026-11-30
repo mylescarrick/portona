@@ -53,6 +53,10 @@ const mf = new Miniflare({
           BROKER_MASTER_KEY: { type: "text", value: currentKey },
           BROKER_MASTER_KEY_PREVIOUS: { type: "text", value: previousKey },
           ...(process.env.MAINT ? { PORTONA_MAINTENANCE: { type: "text", value: "on" } } : {}),
+          // NOWRAP=1 shows the keys page before `portona-keys init`.
+          ...(process.env.NOWRAP
+            ? {}
+            : { PORTONA_WRAPPING_KEY: { type: "text", value: randomKey() } }),
           PORTONA_POLICIES: {
             type: "json",
             value: { "acme/sync": policy("project-sync"), "acme/deploy": policy("project-deploy") },

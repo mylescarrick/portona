@@ -7,11 +7,13 @@
     },
     "portona": {
       "name": "portona",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "bin": {
         "portona-assemble": "bin/portona-assemble.ts",
         "broker-run": "client/broker-run.ts",
         "portona-restore": "bin/portona-restore.ts",
+        "portona-ledger": "bin/portona-ledger.ts",
+        "portona-keys": "bin/portona-keys.ts",
       },
       "dependencies": {
         "@cloudflare/build-output-utils": "1.0.0-rc.5",

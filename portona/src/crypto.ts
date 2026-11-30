@@ -44,6 +44,18 @@ export const importMasterKey = (base64: string) =>
     return { id, key }
   })
 
+// The wrapping key wraps each environment's data keys (M3). It must not be a
+// master key, so one leaked binding never exposes both layers. Until data
+// keys exist it is only reported, by id, on the admin page.
+export const importWrappingKey = Effect.fnUntraced(function* (base64: string) {
+  const wrapping = yield* importMasterKey(base64)
+  const { current, previous } = yield* MasterKeys
+  if (wrapping.id === current.id || wrapping.id === previous?.id) {
+    return yield* Effect.die(new Error("PORTONA_WRAPPING_KEY must not be a master key"))
+  }
+  return wrapping
+})
+
 export const encrypt = Effect.fnUntraced(function* (ref: SecretRef, value: string) {
   const plaintext = encoder.encode(value)
   if (plaintext.length > MAX_VALUE_BYTES) {

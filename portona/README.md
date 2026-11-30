@@ -115,7 +115,7 @@ it off. Remove it and deploy to reopen.
    token used before the recovery could otherwise be replayed until it expires. An in-place restore
    keeps that record and can reopen once checked.
 4. **Check the keys.** The Worker decrypts rows under `BROKER_MASTER_KEY` and
-   `BROKER_MASTER_KEY_PREVIOUS` only. On the admin page, Master key lists the key ids in use; if a
+   `BROKER_MASTER_KEY_PREVIOUS` only. On the admin page, Keys lists the master key ids in use; if a
    restore brought back rows under an archived key, set the two keys to match, re-encrypt (see
    below), and confirm no rows remain on the older key before switching keys again.
 5. **Turn maintenance off** and deploy.

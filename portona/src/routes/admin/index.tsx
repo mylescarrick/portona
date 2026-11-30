@@ -95,7 +95,14 @@ type Conflict = {
   kind: "retired" | "renamed" | "recreated"
   ledger: { id: string; name: string }
 }
-type Bundles = { admin: string; keyId: string; maintenance: boolean; bundles: Array<Bundle> }
+type Bundles = {
+  admin: string
+  keyId: string
+  // null until `portona-keys init` sets PORTONA_WRAPPING_KEY
+  wrappingKeyId: string | null
+  maintenance: boolean
+  bundles: Array<Bundle>
+}
 type View = "bundles" | "audit" | "keys"
 type Notice = { ok: boolean; text: string }
 
@@ -105,7 +112,7 @@ const DOCS_URL = "https://github.com/mylescarrick/portona#admin-pages"
 const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
   { view: "bundles", label: "Environments", icon: Boxes },
   { view: "audit", label: "Audit log", icon: ScrollText },
-  { view: "keys", label: "Master key", icon: KeyRound },
+  { view: "keys", label: "Keys", icon: KeyRound },
 ]
 
 const call = async <T,>(path: string, body?: unknown): Promise<T> => {
@@ -1025,14 +1032,14 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
   return (
     <>
       <PageHeader
-        title="Master key"
+        title="Keys"
         description="Secrets are encrypted with AES-256-GCM under the Worker's master key."
       />
       <Card className="gap-0 py-0">
         <div className="flex items-center justify-between gap-4 px-5 py-4">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <IconTile icon={KeyRound} />
-            <div>
+            <div className="min-w-0">
               <div className="font-medium">Encryption keys in use</div>
               <div className="text-muted-foreground">
                 {stale === 0
@@ -1048,7 +1055,7 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
             onClick={() => void onReencrypt()}
           >
             <RefreshCw data-icon="inline-start" />
-            Re-encrypt with the current key
+            Re-encrypt<span className="hidden sm:inline"> with the current key</span>
           </Button>
         </div>
         <Table>
@@ -1068,9 +1075,13 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
                 <TableCell className="pl-5 font-mono">{id}</TableCell>
                 <TableCell>
                   {id === data.keyId ? (
-                    <StatusPill tone="success">Current key</StatusPill>
+                    <StatusPill tone="success">
+                      Current<span className="hidden sm:inline"> key</span>
+                    </StatusPill>
                   ) : (
-                    <StatusPill tone="warning">Older key</StatusPill>
+                    <StatusPill tone="warning">
+                      Older<span className="hidden sm:inline"> key</span>
+                    </StatusPill>
                   )}
                 </TableCell>
                 <TableCell className="pr-5 text-right font-mono tabular-nums">{count}</TableCell>
@@ -1083,6 +1094,38 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
           <span>
             Keep every retired key, by id, for 90 days: backups made before re-encrypting still need
             it.
+          </span>
+        </div>
+      </Card>
+      <Card className="gap-0 py-0">
+        <div className="flex items-center gap-3 px-5 py-4">
+          <IconTile icon={KeyRound} />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">Wrapping key</span>
+              {data.wrappingKeyId ? (
+                <StatusPill tone="info">Set, not used yet</StatusPill>
+              ) : (
+                <StatusPill tone="warning">Not set</StatusPill>
+              )}
+            </div>
+            <div className="text-muted-foreground">
+              {data.wrappingKeyId ? (
+                <span className="font-mono">{data.wrappingKeyId}</span>
+              ) : (
+                <>
+                  Set it with <span className="font-mono">portona-keys init</span>, which saves it
+                  to 1Password first.
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-start gap-2 border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>
+            It will wrap each environment's own data key. Keep it in 1Password for as long as any
+            backup needs it: without it, those secrets can't be recovered.
           </span>
         </div>
       </Card>

@@ -147,6 +147,13 @@ export default defineConfig(({ mode }) => ({
     retire.output,
   )
 
+  const keys = run(["bunx", "portona-keys"], dir)
+  check(
+    keys.code === 64 && keys.output.includes("usage: portona-keys init"),
+    "the release ships portona-keys",
+    keys.output,
+  )
+
   const invalid = run(["bunx", "portona-assemble", "--mode", "invalid"], dir)
   check(
     invalid.code !== 0 && invalid.output.includes("invalid access configuration"),

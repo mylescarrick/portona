@@ -49,6 +49,24 @@ openssl rand -base64 32
 Store it as the Worker secret `BROKER_MASTER_KEY`, and save a copy with its key id in a password
 manager **before** storing any secret. Without it, every secret and every backup is unrecoverable.
 
+## Wrapping key
+
+A second key, `PORTONA_WRAPPING_KEY`, will wrap each environment's own data key, from a coming
+release. Create it once per deployment, from your deployment repository, with the 1Password CLI
+(`op`) signed in and a cf login that can write Workers:
+
+```sh
+bunx --no-install portona-keys init --mode staging --vault "<1Password vault>"
+```
+
+It generates the key in memory and saves it to 1Password, in an item titled with the Worker's name
+and the key's id. It reads the item back, and only if it holds the same key does it set the Worker
+secret, which deploys a new version. It prints only the key id, and it refuses to replace a wrapping
+key the Worker already has. The key never appears on a command line.
+
+The admin page's Keys view shows the key's id. Until the release that uses it, the key does nothing,
+and a Worker without it works as before. Don't set it to a master key: the Worker refuses one.
+
 ## Releases
 
 Pushing a `v*` tag to the Portona repository runs CI and publishes `portona-<version>.tgz` as a

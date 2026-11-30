@@ -30,11 +30,13 @@ export const ExchangeRequest = Schema.Struct({
 // PORTONA_MAINTENANCE only while recovering, so neither is declared in the
 // config.
 // PORTONA_POLICIES and PORTONA_ACCESS are each optional: a deployment may
-// use either or both.
+// use either or both. PORTONA_WRAPPING_KEY is set by `portona-keys init`,
+// outside the config, like the master keys.
 export type PortonaEnv = Omit<Env, "PORTONA_POLICIES" | "PORTONA_ACCESS"> & {
   readonly PORTONA_POLICIES?: unknown
   readonly PORTONA_ACCESS?: unknown
   readonly BROKER_MASTER_KEY_PREVIOUS?: string
+  readonly PORTONA_WRAPPING_KEY?: string
   readonly PORTONA_MAINTENANCE?: string
 }
 

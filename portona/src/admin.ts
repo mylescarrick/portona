@@ -1,7 +1,7 @@
 import { Cause, Effect, Layer, Schema } from "effect"
 import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
 import { BundleName, decodeAdminConfig, SecretName } from "./config"
-import { MasterKeys, MAX_VALUE_BYTES } from "./crypto"
+import { importWrappingKey, MasterKeys, MAX_VALUE_BYTES } from "./crypto"
 import { inMaintenance, json, readCapped, servicesFor, type PortonaEnv } from "./http"
 import { conflictOf, listLedger, recordEnvironment } from "./ledger"
 import { Access, environmentFor } from "./policies"
@@ -149,6 +149,10 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
       return json(200, {
         admin,
         keyId: current.id,
+        // null until `portona-keys init` sets it
+        wrappingKeyId: env.PORTONA_WRAPPING_KEY
+          ? (yield* importWrappingKey(env.PORTONA_WRAPPING_KEY)).id
+          : null,
         maintenance: inMaintenance(env),
         bundles: [...bundles].sort().map((bundle) => {
           const environment = environmentFor(access, bundle)

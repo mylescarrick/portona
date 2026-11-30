@@ -208,6 +208,17 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/ledger.test.ts", "a restore skips secrets written before their name was retired"],
   },
   {
+    id: "wrapping-key-saved",
+    rule: "A wrapping key reaches the Worker only once 1Password holds the same key",
+    file: "bin/portona-keys.ts",
+    find: "if (saved.code !== 0 || saved.stdout.trim() !== key) {",
+    replace: "if (saved.code !== 0) {",
+    test: [
+      "test/keys.test.ts",
+      "never sets the Worker secret unless 1Password returns the same key",
+    ],
+  },
+  {
     id: "public-paths",
     rule: "Only the exact public paths skip the Access check",
     file: "src/server.ts",

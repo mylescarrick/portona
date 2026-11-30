@@ -385,6 +385,28 @@ describe("admin API", () => {
     })
   })
 
+  test("reports the wrapping key by id, and refuses one that is a master key", async () => {
+    const listed = async (wrapping?: string) => {
+      const { status, text } = await call({
+        env: { ...env, PORTONA_WRAPPING_KEY: wrapping } as Env,
+      })
+      return {
+        status,
+        wrappingKeyId:
+          status === 200
+            ? (JSON.parse(text) as { wrappingKeyId: string | null }).wrappingKeyId
+            : undefined,
+      }
+    }
+    expect(await listed()).toEqual({ status: 200, wrappingKeyId: null })
+    // 32 bytes of 0x07; the id is the first 16 hex digits of their SHA-256.
+    expect(await listed("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")).toEqual({
+      status: 200,
+      wrappingKeyId: "4bb06f8e4e3a7715",
+    })
+    expect((await listed(masterKey)).status).toBe(500)
+  })
+
   test("deletes a secret once; deleting a missing one is a 404 with no audit row", async () => {
     await call({ path: "/admin/api/set", body: { bundle: "acme/sync", name: "GONE", value: "v" } })
     const del = () =>
