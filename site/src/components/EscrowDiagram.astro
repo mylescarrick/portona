@@ -5,7 +5,7 @@
 <figure class="diagram escrow not-content">
   <svg
     role="img"
-    aria-label="Wrapping key escrow: each recipient keeps an RSA private key in 1Password and adds its public key to portona-recipients.pub in the deployment repository. portona-keys init, run by an agent or operator with a cf login, reads those keys, encrypts a new wrapping key to each one into an escrow file in the repository, and only then sets PORTONA_WRAPPING_KEY on the Worker. To recover, any one recipient pipes their private key and the escrow file into portona-keys recover, which can put the key back on a Worker."
+    aria-label="Wrapping key escrow: each recipient keeps an RSA private key in 1Password and adds its public key to portona-recipients.pub in the deployment repository. portona-keys init, run by an agent or operator with a cf login, reads those keys, encrypts a new wrapping key to each one into an escrow file, commits and pushes it to the repository, and only then sets PORTONA_WRAPPING_KEY on the Worker. To recover, any one recipient pipes their private key and the escrow file into portona-keys recover, which can put the key back on a Worker."
   ></svg>
   <figcaption class="legend">
     <span><i class="muted"></i>Once per recipient</span>
@@ -21,7 +21,7 @@
     op: ["1Password", "each recipient's RSA key"],
     recips: ["portona-recipients.pub", "RSA public keys, 3072+ bits"],
     init: ["portona-keys init", "agent or operator, cf login"],
-    escrow: ["keys/…-wrapping-<id>.json", "ciphertext only, committed"],
+    escrow: ["keys/…-wrapping-<id>.json", "ciphertext, pushed first"],
     worker: ["Portona Worker", "PORTONA_WRAPPING_KEY"],
     recover: ["portona-keys recover", "any one recipient"],
   }
@@ -41,8 +41,8 @@
     edges: [
       { p: [[160, 44], [236, 44]], l: "1 add key", at: [198, 38] },
       { p: [[420, 44], [500, 44]], l: "2 read", at: [466, 38], hot: 1 },
-      { p: [[500, 60], [466, 60], [466, 254], [420, 254]], l: "3 encrypt to each", at: [472, 150], a: "start", hot: 1 },
-      { p: [[600, 68], [600, 230]], l: "4 then set secret", at: [606, 150], a: "start", hot: 1 },
+      { p: [[500, 60], [466, 60], [466, 254], [420, 254]], l: "3 encrypt, 4 push", at: [472, 150], a: "start", hot: 1 },
+      { p: [[600, 68], [600, 230]], l: "5 then set secret", at: [606, 150], a: "start", hot: 1 },
       { p: [[236, 254], [160, 254]], l: "ciphertext", at: [190, 248], dash: 1 },
       { p: [[80, 68], [80, 230]], l: "private key", at: [86, 150], a: "start", dash: 1 },
       { p: [[80, 278], [80, 312], [600, 312], [600, 278]], l: "the key, to put back", at: [340, 328], dash: 1 },
@@ -57,7 +57,7 @@
       op: "recipients' RSA keys",
       recips: "deployment repo",
       init: "agent, cf login",
-      escrow: "keys/, committed",
+      escrow: "keys/, pushed first",
       recover: "with a 1Password key",
     },
     nodes: {
@@ -71,8 +71,8 @@
     edges: [
       { p: [[160, 44], [200, 44]], l: "1", at: [180, 38] },
       { p: [[280, 68], [280, 120]], l: "2 read", at: [286, 98], a: "start", hot: 1 },
-      { p: [[240, 168], [240, 244], [160, 244]], l: "3 encrypt", at: [234, 206], a: "end", hot: 1 },
-      { p: [[320, 168], [320, 320]], l: "4 set secret", at: [314, 290], a: "end", hot: 1 },
+      { p: [[240, 168], [240, 244], [160, 244]], l: "3 encrypt, 4 push", at: [234, 206], a: "end", hot: 1 },
+      { p: [[320, 168], [320, 320]], l: "5 set secret", at: [314, 290], a: "end", hot: 1 },
       { p: [[80, 268], [80, 320]], l: "ciphertext", at: [86, 298], a: "start", dash: 1 },
       { p: [[160, 344], [200, 344]], l: "key", at: [180, 338], dash: 1 },
     ],

@@ -69,14 +69,17 @@ environment with an ID first checks it against the environment ledger (`recordEn
 
 ## Keys
 
-`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): it encrypts the key to
-every RSA public key in the deployment's `portona-recipients.pub` (`src/escrow.ts`, RSA-OAEP with
-SHA-256), writes that escrow to `keys/`, and only then sets the Worker secret. It needs no password
-manager, so an agent with a cf login can run it. Keys travel to `cf` on stdin, never as arguments,
-and are never printed. Never let a key reach a Worker before its escrow is written, never overwrite
-an escrow, and never replace an existing wrapping key. `portona-keys recover` opens an escrow with
-one recipient's private key. The docs page `wrapping-key-escrow.mdx` describes the whole flow, with
-its diagram (`site/src/components/EscrowDiagram.astro`); change it with the code.
+`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): from a clean checkout at
+`origin/main`, it encrypts the key to every RSA public key in that branch's `portona-recipients.pub`
+(`src/escrow.ts`, RSA-OAEP with SHA-256 and a label binding account, Worker, binding and key id),
+commits and pushes that escrow to `keys/`, checks origin holds it, and only then sets the Worker
+secret. It needs no password manager, so an agent with a cf login and push access can run it. Keys
+travel to `cf` on stdin, never as arguments, are never printed, and cf's output is never relayed.
+Never let a key reach a Worker before origin holds its escrow, never overwrite or delete an escrow,
+and never replace an existing wrapping key. `portona-keys recover` opens an escrow with one
+recipient's private key, and reads format 1 (v0.6.1) as well as 2. The docs page
+`wrapping-key-escrow.mdx` describes the whole flow, with its diagram
+(`site/src/components/EscrowDiagram.astro`); change it with the code.
 
 With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
 the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3

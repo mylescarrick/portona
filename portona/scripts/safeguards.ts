@@ -211,9 +211,50 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "wrapping-key-escrowed",
     rule: "A wrapping key reaches the Worker only once every recipient can open its escrow",
     file: "bin/portona-keys.ts",
-    find: "recipients: await escrowTo(recipients, raw),",
-    replace: "recipients: await escrowTo(recipients.slice(0, 1), raw),",
-    test: ["test/keys.test.ts", "escrows the key to every recipient before the Worker gets it"],
+    find: "recipients: await escrowTo(recipients, raw, labelOf(meta)),",
+    replace: "recipients: await escrowTo(recipients.slice(0, 1), raw, labelOf(meta)),",
+    test: [
+      "test/keys.test.ts",
+      "pushes the key's escrow to every recipient before the Worker gets it",
+    ],
+  },
+  {
+    id: "escrow-pushed-first",
+    rule: "A wrapping key reaches the Worker only once origin holds its escrow",
+    file: "bin/portona-keys.ts",
+    find: 'gitOrFail(\n  ["push", "--quiet", "origin", `HEAD:refs/heads/${BRANCH}`],',
+    replace: 'gitOrFail(\n  ["status"],',
+    test: [
+      "test/keys.test.ts",
+      "pushes the key's escrow to every recipient before the Worker gets it",
+    ],
+  },
+  {
+    id: "escrow-reviewed-checkout",
+    rule: "portona-keys init runs only from a checkout at origin/main",
+    file: "bin/portona-keys.ts",
+    find: "if (head !== upstream.trim())",
+    replace: "if (false)",
+    test: ["test/keys.test.ts", "never sets the Worker secret from an unreviewed checkout"],
+  },
+  {
+    id: "escrow-recheck-before-set",
+    rule: "portona-keys init never replaces a wrapping key set while it ran",
+    file: "bin/portona-keys.ts",
+    find: "if (await hasWrappingKey()) {\n  fail(`${worker} got a",
+    replace: "if (false) {\n  fail(`${worker} got a",
+    test: ["test/keys.test.ts", "or once another key exists"],
+  },
+  {
+    id: "escrow-two-recipients",
+    rule: "A wrapping key has two recipients unless one is explicitly allowed",
+    file: "bin/portona-keys.ts",
+    find: "if (recipients.length < 2 && ",
+    replace: "if (recipients.length < 1 && ",
+    test: [
+      "test/keys.test.ts",
+      "never sets the Worker secret when a recipient can't receive the key",
+    ],
   },
   {
     id: "escrow-recipient-strength",
@@ -224,6 +265,28 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: [
       "test/keys.test.ts",
       "never sets the Worker secret when a recipient can't receive the key",
+    ],
+  },
+  {
+    id: "escrow-canonical-key",
+    rule: "An escrow recipient's key is OpenSSH's own encoding, so its fingerprint is the private key's",
+    file: "src/escrow.ts",
+    find: "if (fields.length !== 3 || !equal(wireOf(e, n), wire)) {",
+    replace: "if (fields.length !== 3) {",
+    test: [
+      "test/keys.test.ts",
+      "never sets the Worker secret when a recipient can't receive the key",
+    ],
+  },
+  {
+    id: "escrow-label",
+    rule: "An escrow opens only for the account, Worker, binding and key id it names",
+    file: "src/escrow.ts",
+    find: "e.format === LEGACY_FORMAT\n    ? undefined",
+    replace: "true\n    ? undefined",
+    test: [
+      "test/keys.test.ts",
+      "recover opens the escrow with a recipient's private key, and with no other",
     ],
   },
   {

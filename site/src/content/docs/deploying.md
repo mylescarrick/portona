@@ -53,15 +53,15 @@ manager **before** storing any secret. Without it, every secret and every backup
 
 A second key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. It's escrowed to your
 team's RSA SSH keys, so creating it needs only a cf login that can write Workers, and an agent can
-do it. List the people who can recover it in `portona-recipients.pub`, then, from a clean checkout
-of your deployment repository:
+do it. List two or more people who can recover it in `portona-recipients.pub`, then, from a clean
+checkout of your deployment repository's `origin/main`:
 
 ```sh
 bunx --no-install portona-keys init --mode staging
 ```
 
-Commit and push the escrow file it writes to `keys/` straight away, and have each recipient run the
-recovery drill. [Wrapping key escrow](/wrapping-key-escrow/) has the details, the recovery commands
+It commits and pushes its escrow file to `keys/` before it sets the Worker secret. Then have each
+recipient run the recovery drill. [Wrapping key escrow](/wrapping-key-escrow/) has the details, the recovery commands
 and the limits.
 
 The admin page's Keys view shows the key's id. Don't set it to a master key: the Worker refuses one.
