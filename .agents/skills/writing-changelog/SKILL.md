@@ -85,9 +85,17 @@ amp orb service start site-preview --port 4321 --command 'cd /home/user/workspac
 
 ## Deploy the site
 
-The site doesn't deploy itself yet. (The plan is to move it to Cloudflare Workers Builds, which
-deploys without anyone's login; replace this section when that's set up.) Once the release commit
-and tag are pushed and CI has passed on them, deploy it so the entry goes live.
+The site deploys itself with the release. Once the Release workflow publishes the tarball, it
+fast-forwards the `docs` branch on GitHub to the tagged commit, and Cloudflare Workers Builds, in
+the account that holds `portona-docs`, builds and deploys that branch. Nobody's login is involved.
+
+1. Check the Release run's last step, `git push origin "HEAD:refs/heads/docs"`, succeeded.
+2. Fetch the new entry's page on the URL that matches `site` in `site/astro.config.ts`, every
+   minute for up to ten, until it returns 200 with the entry's title.
+3. If it never does, ask the user to look at the build under **Workers & Pages** > `portona-docs` >
+   **Deployments** in the Cloudflare dashboard. Deploy by hand, below, only if they ask.
+
+### Deploying by hand
 
 Use a named `docs` profile from a short-lived device login scoped to Workers scripts, never an API
 token. Never use `cf auth login` or `cf auth logout` here: they act on the default login, which may

@@ -32,3 +32,7 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" portona/portona-*.tgz --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+      # Cloudflare Workers Builds deploys the docs site from the docs branch, so
+      # the site changes only once a release is published. A fast-forward only:
+      # an older tag can't move it back.
+      - run: git push origin "HEAD:refs/heads/docs"

@@ -1,7 +1,8 @@
 import { defineConfig } from "cf/config"
 
 // The docs site: static files from `astro build`, served by Workers static
-// assets with no Worker code. Deploy with `bun run deploy` in this directory.
+// assets with no Worker code. Cloudflare Workers Builds deploys it from the docs
+// branch, which each release moves; `bun run deploy` here deploys by hand.
 // It serves on workers.dev until it gets its own domain (`domains: [...]`).
 export default defineConfig({
   worker: {
