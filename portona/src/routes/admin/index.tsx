@@ -1114,8 +1114,8 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
                 <span className="font-mono">{data.wrappingKeyId}</span>
               ) : (
                 <>
-                  Set it with <span className="font-mono">portona-keys init</span>, which saves it
-                  to 1Password first.
+                  Set it with <span className="font-mono">portona-keys init</span>, which escrows it
+                  to your team's SSH keys first.
                 </>
               )}
             </div>
@@ -1124,8 +1124,9 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
         <div className="flex items-start gap-2 border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
-            It will wrap each environment's own data key. Keep it in 1Password for as long as any
-            backup needs it: without it, those secrets can't be recovered.
+            It will wrap each environment's own data key. Keep its escrow file and at least one
+            recipient's private key for as long as any backup needs it: without them, those secrets
+            can't be recovered.
           </span>
         </div>
       </Card>

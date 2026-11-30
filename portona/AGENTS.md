@@ -69,10 +69,13 @@ environment with an ID first checks it against the environment ledger (`recordEn
 
 ## Keys
 
-`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): it saves the key to
-1Password, reads it back, and only then sets the Worker secret. Keys travel to `op` and `cf` on
-stdin, never as arguments, and are never printed. Never let a key reach a Worker before a copy is
-saved, and never replace an existing wrapping key.
+`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): it encrypts the key to
+every RSA public key in the deployment's `portona-recipients.pub` (`src/escrow.ts`, RSA-OAEP with
+SHA-256), writes that escrow to `keys/`, and only then sets the Worker secret. It needs no password
+manager, so an agent with a cf login can run it. Keys travel to `cf` on stdin, never as arguments,
+and are never printed. Never let a key reach a Worker before its escrow is written, never overwrite
+an escrow, and never replace an existing wrapping key. `portona-keys recover` opens an escrow with
+one recipient's private key.
 
 With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
 the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3

@@ -51,18 +51,37 @@ manager **before** storing any secret. Without it, every secret and every backup
 
 ## Wrapping key
 
-A second key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. Create it once per
-deployment, from your deployment repository, with the 1Password CLI
-(`op`) signed in and a cf login that can write Workers:
+A second key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. It is escrowed to your
+team's SSH keys, so creating it needs only a cf login that can write Workers, and an agent can do it.
+
+First, list the people who can recover it in `portona-recipients.pub` at the root of your
+deployment repository: one public key per line, as in `authorized_keys`. Each must be an RSA key of
+3072 bits or more, because Ed25519 keys can only sign. In 1Password, create an SSH key item and
+choose RSA 3072 or 4096; the private key never leaves it. Two or more recipients mean no one person
+can lose the key.
+
+Then create the key once per deployment, from your deployment repository:
 
 ```sh
-bunx --no-install portona-keys init --mode staging --vault "<1Password vault>"
+bunx --no-install portona-keys init --mode staging
 ```
 
-It generates the key in memory and saves it to 1Password, in an item titled with the Worker's name
-and the key's id. It reads the item back, and only if it holds the same key does it set the Worker
-secret, which deploys a new version. It prints only the key id, and it refuses to replace a wrapping
-key the Worker already has. The key never appears on a command line.
+It generates the key in memory, encrypts it to every recipient with RSA-OAEP (SHA-256), and writes
+the result to `keys/<worker>-wrapping-<key id>.json`. Only then does it set the Worker secret, which
+deploys a new version. Commit the escrow file: it holds only ciphertext. The command prints only the
+key id, never overwrites an escrow, and refuses to replace a wrapping key the Worker already has.
+The key never appears on a command line.
+
+To check that you can recover it, pipe your private key in:
+
+```sh
+op read "op://<vault>/<item>/private key" | bunx --no-install portona-keys recover keys/<file>.json --check
+```
+
+It prints `ok <key id>`. Without `--check` it writes the key itself to stdout, which must be a pipe
+or a file, not a terminal. Any one recipient can also open it without Portona, with
+`openssl pkeyutl -decrypt -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256`
+on their entry's base64-decoded `ciphertext`.
 
 The admin page's Keys view shows the key's id. Don't set it to a master key: the Worker refuses one.
 

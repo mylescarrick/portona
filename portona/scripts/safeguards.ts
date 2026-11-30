@@ -208,14 +208,22 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/ledger.test.ts", "a restore skips secrets written before their name was retired"],
   },
   {
-    id: "wrapping-key-saved",
-    rule: "A wrapping key reaches the Worker only once 1Password holds the same key",
+    id: "wrapping-key-escrowed",
+    rule: "A wrapping key reaches the Worker only once every recipient can open its escrow",
     file: "bin/portona-keys.ts",
-    find: "if (saved.code !== 0 || saved.stdout.trim() !== key) {",
-    replace: "if (saved.code !== 0) {",
+    find: "recipients: await escrowTo(recipients, raw),",
+    replace: "recipients: await escrowTo(recipients.slice(0, 1), raw),",
+    test: ["test/keys.test.ts", "escrows the key to every recipient before the Worker gets it"],
+  },
+  {
+    id: "escrow-recipient-strength",
+    rule: "An escrow recipient's RSA key has at least 3072 bits",
+    file: "src/escrow.ts",
+    find: "if (bits < MIN_RSA_BITS) {",
+    replace: "if (bits < 2048) {",
     test: [
       "test/keys.test.ts",
-      "never sets the Worker secret unless 1Password returns the same key",
+      "never sets the Worker secret when a recipient can't receive the key",
     ],
   },
   {
