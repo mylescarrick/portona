@@ -74,6 +74,11 @@ environment with an ID first checks it against the environment ledger (`recordEn
 stdin, never as arguments, and are never printed. Never let a key reach a Worker before a copy is
 saved, and never replace an existing wrapping key.
 
+With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
+the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3
+cutover, `secrets` stays complete and is the only table exchanges read, so any earlier release can
+be redeployed. Exchanges never load the wrapping key.
+
 ## Migrations
 
 Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps

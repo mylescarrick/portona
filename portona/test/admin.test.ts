@@ -58,6 +58,7 @@ const ADMIN_CONFIG = {
 } satisfies AdminConfig
 const env = {
   DB: db,
+  BROKER_AUDIENCE: "urn:portona:test",
   BROKER_MASTER_KEY: masterKey,
   PORTONA_POLICIES: TEST_POLICIES,
   PORTONA_ACCESS: TEST_ACCESS,
@@ -405,6 +406,25 @@ describe("admin API", () => {
       wrappingKeyId: "4bb06f8e4e3a7715",
     })
     expect((await listed(masterKey)).status).toBe(500)
+  })
+
+  test("with a wrapping key, a secret set in an environment with an ID is also stored under its data key", async () => {
+    const wrapped = {
+      ...env,
+      PORTONA_WRAPPING_KEY: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    } as Env
+    const set = await call({
+      path: "/admin/api/set",
+      body: { bundle: "webapp/staging", name: "DUAL_TOKEN", value: "v" },
+      env: wrapped,
+    })
+    expect(set.status).toBe(200)
+    const copy = await db
+      .prepare(
+        "select version from secrets_v2 where environment_id = 'env_webappstaging1' and name = 'DUAL_TOKEN'",
+      )
+      .first<{ version: number }>()
+    expect(copy).toEqual({ version: 1 })
   })
 
   test("deletes a secret once; deleting a missing one is a 404 with no audit row", async () => {

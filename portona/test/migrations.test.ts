@@ -44,9 +44,10 @@ const V0_3 = {
 
 const unhex = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16))
 
-// 0003 only adds the ledger table, so the same upgrade covers it: a v0.4
-// deployment's statements are v0.3's plus the details and federations below,
-// none of which touch the ledger.
+// 0003 and 0004 only add tables (the ledger, data keys and secrets_v2), so
+// the same upgrade covers them: v0.4's and v0.5's statements are v0.3's plus
+// the details, federations and ledger, and none of them read the new tables.
+// v0.6 keeps `secrets` complete, so a rollback to any of them reads it as before.
 describe("upgrading a v0.3 database to today's schema", () => {
   test("keeps its secrets, audit history and used tokens, and v0.3 still works on it", async () => {
     const keys = {

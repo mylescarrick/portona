@@ -1,6 +1,17 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { decrypt, encrypt, importMasterKey, MAX_VALUE_BYTES, MasterKeys } from "../src/crypto"
+import {
+  decrypt,
+  decryptWithDataKey,
+  encrypt,
+  encryptWithDataKey,
+  importMasterKey,
+  MAX_VALUE_BYTES,
+  MasterKeys,
+  unwrapDataKey,
+  wrapNewDataKey,
+  Wrapping,
+} from "../src/crypto"
 import { effect } from "./effect"
 
 const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
@@ -46,4 +57,51 @@ effect(
       expect(error).toMatchObject({ _tag: "ValueTooLarge", bytes: MAX_VALUE_BYTES + 2 })
     }),
   keys(newKey),
+)
+
+effect(
+  "a wrapped data key unwraps only for its own environment, version, deployment and wrapping key",
+  () =>
+    Effect.gen(function* () {
+      const staging = { ...oldKey, audience: "urn:a:staging" }
+      const wrapped = yield* wrapNewDataKey("env_aaaaaaaa", 1).pipe(
+        Effect.provideService(Wrapping, staging),
+      )
+      const unwrapAs = (wrapping: typeof staging, environment: string, version: number) =>
+        Effect.exit(
+          unwrapDataKey(environment, version, wrapped).pipe(
+            Effect.provideService(Wrapping, wrapping),
+          ),
+        )
+      expect((yield* unwrapAs(staging, "env_aaaaaaaa", 1))._tag).toBe("Success")
+      for (const [wrapping, environment, version] of [
+        [staging, "env_bbbbbbbb", 1],
+        [staging, "env_aaaaaaaa", 2],
+        [{ ...staging, audience: "urn:a:production" }, "env_aaaaaaaa", 1],
+        // Another wrapping key that claims the same id still can't unwrap it.
+        [{ ...newKey, id: staging.id, audience: staging.audience }, "env_aaaaaaaa", 1],
+      ] as const) {
+        expect((yield* unwrapAs(wrapping, environment, version))._tag).toBe("Failure")
+      }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a data-keyed ciphertext decrypts only in the row it was written for",
+  () =>
+    Effect.gen(function* () {
+      const row = { environment_id: "env_aaaaaaaa", name: "N", version: 1 }
+      const encrypted = yield* encryptWithDataKey(oldKey.key, row, "value")
+      expect(yield* decryptWithDataKey(oldKey.key, row, encrypted)).toBe("value")
+      for (const other of [
+        { ...row, environment_id: "env_bbbbbbbb" },
+        { ...row, name: "M" },
+        { ...row, version: 2 },
+      ]) {
+        const error = yield* Effect.flip(decryptWithDataKey(oldKey.key, other, encrypted))
+        expect(error._tag).toBe("DecryptFailed")
+      }
+    }),
+  Layer.empty,
 )

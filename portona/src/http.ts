@@ -1,6 +1,6 @@
 import { Cause, Effect, Layer, Schema } from "effect"
 import { BundleName, SecretName } from "./config"
-import { importMasterKey, MasterKeys } from "./crypto"
+import { importMasterKey, importWrappingKey, MasterKeys, Wrapping } from "./crypto"
 import { exchange } from "./exchange"
 import { Access, loadAccess } from "./policies"
 import { Db } from "./store"
@@ -84,6 +84,21 @@ export const masterKeysFor = (env: PortonaEnv) =>
       return { current, previous }
     }),
   )
+
+// The wrapping key, for admin writes only: exchanges still read rows under
+// the master key, so a wrapping key problem can't stop them.
+export const wrappingFor = (env: PortonaEnv) =>
+  env.PORTONA_WRAPPING_KEY
+    ? Layer.effect(
+        Wrapping,
+        Effect.gen(function* () {
+          if (!env.BROKER_AUDIENCE)
+            return yield* Effect.die(new Error("BROKER_AUDIENCE is not set"))
+          const key = yield* importWrappingKey(env.PORTONA_WRAPPING_KEY!)
+          return { ...key, audience: env.BROKER_AUDIENCE }
+        }),
+      )
+    : Layer.empty
 
 export const servicesFor = (env: PortonaEnv) =>
   Layer.mergeAll(

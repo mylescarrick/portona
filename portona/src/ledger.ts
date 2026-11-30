@@ -107,6 +107,17 @@ export const retireBatch = (name: string, retiredAt: string, actor: string) => {
       params: [retiredAt, actor, name, name, name],
     },
     { sql: "delete from secrets where bundle = ?", params: [name] },
+    // The live ID's data-keyed copies and data keys go with them.
+    {
+      sql: `delete from secrets_v2 where environment_id =
+              (select id from environments where name = ? and retired_at is null)`,
+      params: [name],
+    },
+    {
+      sql: `delete from data_keys where environment_id =
+              (select id from environments where name = ? and retired_at is null)`,
+      params: [name],
+    },
     { sql: "delete from federations where bundle = ?", params: [name] },
     {
       sql: "update environments set retired_at = ? where name = ? and retired_at is null",

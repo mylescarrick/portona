@@ -51,8 +51,8 @@ manager **before** storing any secret. Without it, every secret and every backup
 
 ## Wrapping key
 
-A second key, `PORTONA_WRAPPING_KEY`, will wrap each environment's own data key, from a coming
-release. Create it once per deployment, from your deployment repository, with the 1Password CLI
+A second key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. Create it once per
+deployment, from your deployment repository, with the 1Password CLI
 (`op`) signed in and a cf login that can write Workers:
 
 ```sh
@@ -64,8 +64,14 @@ and the key's id. It reads the item back, and only if it holds the same key does
 secret, which deploys a new version. It prints only the key id, and it refuses to replace a wrapping
 key the Worker already has. The key never appears on a command line.
 
-The admin page's Keys view shows the key's id. Until the release that uses it, the key does nothing,
-and a Worker without it works as before. Don't set it to a master key: the Worker refuses one.
+The admin page's Keys view shows the key's id. Don't set it to a master key: the Worker refuses one.
+
+With the key set, every admin change to a `PORTONA_ACCESS` environment also stores the value under
+that environment's own data key, in the same transaction. The first write creates the data key.
+Exchanges still read the master-key rows, which stay complete, so a Worker without the key, or an
+earlier release, works as before. A later release moves reads over once existing secrets are
+copied. Until then, backups don't include the data-keyed copies; they hold nothing the master-key
+rows don't.
 
 ## Releases
 

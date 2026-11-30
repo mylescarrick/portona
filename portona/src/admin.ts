@@ -1,8 +1,8 @@
-import { Cause, Effect, Layer, Schema } from "effect"
+import { Cause, Effect, Layer, Option, Schema } from "effect"
 import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
 import { BundleName, decodeAdminConfig, SecretName } from "./config"
-import { importWrappingKey, MasterKeys, MAX_VALUE_BYTES } from "./crypto"
-import { inMaintenance, json, readCapped, servicesFor, type PortonaEnv } from "./http"
+import { MasterKeys, MAX_VALUE_BYTES, Wrapping } from "./crypto"
+import { inMaintenance, json, readCapped, servicesFor, wrappingFor, type PortonaEnv } from "./http"
 import { conflictOf, listLedger, recordEnvironment } from "./ledger"
 import { Access, environmentFor } from "./policies"
 import {
@@ -94,7 +94,9 @@ export const handleAdmin = (
     if (request.method !== "GET" && inMaintenance(env)) {
       return yield* new HttpError({ status: 503, error: "maintenance" })
     }
-    return yield* api(request, url, admin, env).pipe(Effect.provide(servicesFor(env)))
+    return yield* api(request, url, admin, env).pipe(
+      Effect.provide(wrappingFor(env).pipe(Layer.provideMerge(servicesFor(env)))),
+    )
   }).pipe(
     Effect.provide(accessJwks),
     Effect.catchTags({
@@ -125,12 +127,14 @@ const requireEnvironment = (bundle: string) =>
 // Every change to a configured environment with an ID needs it to match the
 // ledger, recording it if it's new. Rows of an environment no longer
 // configured can still be cleaned up.
+// Returns the environment's ID, for writing its data-keyed copies.
 const requireLedger = (bundle: string) =>
   Effect.gen(function* () {
-    const id = environmentFor(yield* Access, bundle)?.id
+    const id = environmentFor(yield* Access, bundle)?.id ?? undefined
     if (id && (yield* recordEnvironment(id, bundle))) {
       return yield* new HttpError({ status: 409, error: "environment_mismatch" })
     }
+    return id
   })
 
 const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: string, env: AdminEnv) {
@@ -150,9 +154,9 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
         admin,
         keyId: current.id,
         // null until `portona-keys init` sets it
-        wrappingKeyId: env.PORTONA_WRAPPING_KEY
-          ? (yield* importWrappingKey(env.PORTONA_WRAPPING_KEY)).id
-          : null,
+        wrappingKeyId: Option.getOrNull(
+          Option.map(yield* Effect.serviceOption(Wrapping), (w) => w.id),
+        ),
         maintenance: inMaintenance(env),
         bundles: [...bundles].sort().map((bundle) => {
           const environment = environmentFor(access, bundle)
@@ -180,8 +184,8 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     case "POST /admin/api/set": {
       const body = yield* readBody(request, SetRequest)
       yield* requireEnvironment(body.bundle)
-      yield* requireLedger(body.bundle)
-      const result = yield* setSecret({ ...body, actor: admin }).pipe(
+      const environment_id = yield* requireLedger(body.bundle)
+      const result = yield* setSecret({ ...body, actor: admin, environment_id }).pipe(
         Effect.catchTags({
           ValueTooLarge: () => Effect.fail(new HttpError({ status: 413, error: "too_large" })),
           WriteConflict: () => Effect.fail(new HttpError({ status: 409, error: "conflict" })),
@@ -191,14 +195,14 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     }
     case "POST /admin/api/delete": {
       const body = yield* readBody(request, DeleteRequest)
-      yield* requireLedger(body.bundle)
-      const { deleted } = yield* deleteSecret({ ...body, actor: admin })
+      const environment_id = yield* requireLedger(body.bundle)
+      const { deleted } = yield* deleteSecret({ ...body, actor: admin, environment_id })
       return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
     }
     case "POST /admin/api/details": {
       const body = yield* readBody(request, DetailsRequest)
-      yield* requireLedger(body.bundle)
-      const { updated } = yield* setDetails({ ...body, actor: admin })
+      const environment_id = yield* requireLedger(body.bundle)
+      const { updated } = yield* setDetails({ ...body, actor: admin, environment_id })
       return updated ? json(200, { updated }) : json(404, { error: "not_found" })
     }
     case "POST /admin/api/federation": {

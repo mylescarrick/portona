@@ -90,3 +90,110 @@ export const decrypt = Effect.fnUntraced(function* (ref: SecretRef, encrypted: E
   // ignoreBOM keeps a leading U+FEFF, so the value round-trips exactly.
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(plaintext)
 })
+
+// M3: each environment's own data keys, wrapped with the wrapping key. The
+// wrap's authenticated data names the deployment's audience, the
+// environment ID, the key's version and the wrapping key, so a wrapped key
+// copied to another environment, version or deployment won't unwrap.
+export type WrappingKey = MasterKey & { readonly audience: string }
+export class Wrapping extends Context.Service<Wrapping, WrappingKey>()("portona/Wrapping") {}
+
+export type WrappedKey = {
+  readonly wrapping_key_id: string
+  readonly iv: Uint8Array<ArrayBuffer>
+  readonly wrapped: Uint8Array<ArrayBuffer>
+}
+
+export class DataKeyUnavailable extends Schema.TaggedError<DataKeyUnavailable>()(
+  "DataKeyUnavailable",
+  { environment_id: Schema.String, version: Schema.Number },
+) {}
+
+const wrapAad = (wrapping: WrappingKey, environmentId: string, version: number) =>
+  encoder.encode(
+    `portona/dek/1\0${wrapping.audience}\0${environmentId}\0${version}\0${wrapping.id}`,
+  )
+
+// A new random data key, wrapped. Its raw bytes never leave this function.
+export const wrapNewDataKey = Effect.fnUntraced(function* (environmentId: string, version: number) {
+  const wrapping = yield* Wrapping
+  const raw = crypto.getRandomValues(new Uint8Array(32))
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const wrapped = yield* Effect.promise(() =>
+    crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: wrapAad(wrapping, environmentId, version) },
+      wrapping.key,
+      raw,
+    ),
+  )
+  return { wrapping_key_id: wrapping.id, iv, wrapped: new Uint8Array(wrapped) } satisfies WrappedKey
+})
+
+export const unwrapDataKey = Effect.fnUntraced(function* (
+  environmentId: string,
+  version: number,
+  wrapped: WrappedKey,
+) {
+  const wrapping = yield* Wrapping
+  const failed = new DataKeyUnavailable({ environment_id: environmentId, version })
+  if (wrapped.wrapping_key_id !== wrapping.id) return yield* failed
+  const raw = yield* Effect.tryPromise({
+    try: () =>
+      crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: wrapped.iv,
+          additionalData: wrapAad(wrapping, environmentId, version),
+        },
+        wrapping.key,
+        wrapped.wrapped,
+      ),
+    catch: () => failed,
+  })
+  return yield* Effect.promise(() =>
+    crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]),
+  )
+})
+
+// Where a data-keyed value lives: as SecretRef, with the environment's ID in
+// place of its name.
+export type DataKeyedRef = {
+  readonly environment_id: string
+  readonly name: string
+  readonly version: number
+}
+const dataKeyedAad = (ref: DataKeyedRef) =>
+  encoder.encode(`${ref.environment_id}\0${ref.name}\0${ref.version}`)
+
+export const encryptWithDataKey = Effect.fnUntraced(function* (
+  key: CryptoKey,
+  ref: DataKeyedRef,
+  value: string,
+) {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const ciphertext = yield* Effect.promise(() =>
+    crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: dataKeyedAad(ref) },
+      key,
+      encoder.encode(value),
+    ),
+  )
+  return { iv, ciphertext: new Uint8Array(ciphertext) }
+})
+
+export const decryptWithDataKey = Effect.fnUntraced(function* (
+  key: CryptoKey,
+  ref: DataKeyedRef,
+  encrypted: { readonly iv: Uint8Array<ArrayBuffer>; readonly ciphertext: Uint8Array<ArrayBuffer> },
+) {
+  const plaintext = yield* Effect.tryPromise({
+    try: () =>
+      crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: encrypted.iv, additionalData: dataKeyedAad(ref) },
+        key,
+        encrypted.ciphertext,
+      ),
+    catch: () => new DecryptFailed({ bundle: ref.environment_id, name: ref.name }),
+  })
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(plaintext)
+})
