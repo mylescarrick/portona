@@ -1,0 +1,90 @@
+/* Box-and-arrow diagrams drawn by src/components/diagram.ts. */
+.diagram {
+  margin: 1.5rem 0;
+  color: var(--sl-color-white);
+  font-family: var(--sl-font);
+}
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.diagram .node rect {
+  fill: var(--sl-color-black);
+  stroke: var(--sl-color-gray-5);
+  stroke-width: 1;
+}
+.diagram .node.hot rect {
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+}
+.diagram .name {
+  font-size: 12px;
+  fill: var(--sl-color-white);
+}
+.diagram .sub {
+  font-size: 11px;
+  fill: var(--sl-color-gray-3);
+}
+.diagram .group rect {
+  fill: none;
+  stroke: var(--sl-color-gray-4);
+  stroke-dasharray: 3 3;
+}
+.diagram .group text {
+  font-size: 11px;
+  fill: var(--sl-color-gray-3);
+}
+.diagram .edge {
+  fill: none;
+  stroke: var(--sl-color-gray-3);
+  stroke-width: 1;
+}
+.diagram .edge.hot {
+  stroke: var(--sl-color-accent);
+  stroke-width: 2;
+}
+.diagram .edge.dash {
+  stroke-dasharray: 4 3;
+}
+.diagram .label {
+  font-size: 11px;
+  fill: var(--sl-color-gray-3);
+  paint-order: stroke;
+  stroke: var(--sl-color-black);
+  stroke-width: 3px;
+}
+.diagram .label.hot {
+  fill: var(--sl-color-accent);
+}
+.diagram .arrow {
+  fill: var(--sl-color-gray-3);
+}
+.diagram .arrow.hot {
+  fill: var(--sl-color-accent);
+}
+.diagram .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--sl-color-gray-3);
+}
+.diagram .legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.diagram .legend i {
+  display: inline-block;
+  width: 16px;
+  border-top: 2px solid var(--sl-color-accent);
+}
+.diagram .legend i.muted {
+  border-top: 1px solid var(--sl-color-gray-3);
+}
+.diagram .legend i.dash {
+  border-top: 1px dashed var(--sl-color-gray-3);
+}

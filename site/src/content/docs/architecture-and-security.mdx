@@ -105,6 +105,13 @@ Set a new `BROKER_MASTER_KEY` with the old one as `BROKER_MASTER_KEY_PREVIOUS`, 
 admin page, then remove the previous key. See
 [Rotating the master key](/rotating-the-master-key/).
 
+### Wrapping key escrow
+
+`portona-keys init` generates the wrapping key, encrypts it to each RSA public key in the deployment
+repository's `portona-recipients.pub`, writes that escrow to `keys/`, and only then sets the Worker
+secret. Any one recipient recovers it with their private key and `portona-keys recover`. See
+[Wrapping key escrow](/wrapping-key-escrow/), which has the diagram.
+
 ### Recovery
 
 Turn maintenance on, restore a backup or roll back with D1 Time Travel, keep exchanges closed for 61
@@ -158,6 +165,9 @@ minutes, then turn maintenance off. See [Backups and recovery](/backups-and-reco
   membership small, with 2FA.
 - **A lost master key.** Without it, every secret and backup is unrecoverable. Save it, with its key
   id, before the first secret is stored.
+- **The wrapping key's recipients.** Anyone holding a recipient's private key and the escrow file can
+  recover the wrapping key, and whoever can add a line to `portona-recipients.pub` before a key is
+  created becomes a recipient. Review that file as you review access configuration.
 - **Metadata.** Bundle names, secret names, versions, actors and thread ids are stored in plain text.
   Only values are encrypted.
 - **Distributed floods.** The rate limit is per IP. Without a signed token, though, an attacker can't

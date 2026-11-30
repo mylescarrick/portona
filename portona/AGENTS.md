@@ -75,7 +75,8 @@ SHA-256), writes that escrow to `keys/`, and only then sets the Worker secret. I
 manager, so an agent with a cf login can run it. Keys travel to `cf` on stdin, never as arguments,
 and are never printed. Never let a key reach a Worker before its escrow is written, never overwrite
 an escrow, and never replace an existing wrapping key. `portona-keys recover` opens an escrow with
-one recipient's private key.
+one recipient's private key. The docs page `wrapping-key-escrow.mdx` describes the whole flow, with
+its diagram (`site/src/components/EscrowDiagram.astro`); change it with the code.
 
 With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
 the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3

@@ -1,0 +1,128 @@
+---
+title: Wrapping key escrow
+description: How portona-keys creates a deployment's wrapping key, escrows it to the team's SSH keys, and recovers it.
+---
+
+import EscrowDiagram from "../../components/EscrowDiagram.astro"
+
+A deployment's wrapping key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. Like the
+master key, it's a Worker secret that Cloudflare never returns, so a copy has to live somewhere
+else, or the secrets stored under it can't be recovered.
+
+`portona-keys` keeps that copy as an **escrow**: the key, encrypted to each of your team's RSA SSH
+public keys, committed to the deployment repository. Creating the key needs no password manager,
+only a cf login that can write Workers, so an agent can do it. Opening the escrow needs one
+recipient's private key, which never leaves their password manager.
+
+<EscrowDiagram />
+
+1. **Each recipient adds a public key** to `portona-recipients.pub`, once.
+2. **`portona-keys init` reads the recipients** and generates the key in memory.
+3. **It encrypts the key to each recipient** and writes the escrow file. If that fails, it stops.
+4. **Only then does it set the Worker secret.** You commit and push the escrow file.
+
+## Recipients
+
+`portona-recipients.pub` sits at the root of the deployment repository, with one public key per line,
+as in `authorized_keys`. Lines starting with `#` are comments.
+
+- **RSA, 3072 bits or more.** Ed25519 keys, the usual default, can only sign, so they can't receive
+  an encrypted key, and `portona-keys` refuses them along with shorter RSA keys.
+- **Generated in the password manager.** In 1Password, on a computer or a phone, create a new
+  **SSH Key** item, choose **Generate New Key**, pick **RSA** and set 4096 bits. The private key
+  stays in 1Password; copy only the public key, which starts with `ssh-rsa`. The item's `SHA256:`
+  fingerprint matches the escrow file's.
+- **Two or more people**, so the key survives one person losing access.
+- **Reviewed like access configuration.** Whoever can add a line before a key is created can read
+  that key. Changes to this file need the owner's review, as `access.ts` does.
+
+## Creating the key
+
+From the deployment repository, with a cf login that can write Workers:
+
+```sh
+bunx --no-install portona-keys init --mode staging
+```
+
+It prints the key id, the Worker and the escrow file's path, and nothing else. It refuses to replace
+a wrapping key the Worker already has, never overwrites an escrow file, and passes the key to cf on
+stdin, never on a command line.
+
+**Commit and push the escrow file straight away.** Until it's pushed, the only copy outside the
+Worker is on the machine that ran `init`.
+
+The escrow file holds only ciphertext and fingerprints:
+
+```json
+{
+  "format": "portona-escrow/1",
+  "worker": "portona-staging",
+  "binding": "PORTONA_WRAPPING_KEY",
+  "key_id": "<first 16 hex digits of the key's SHA-256>",
+  "created_at": "<when it was created>",
+  "recipients": [
+    {
+      "fingerprint": "SHA256:<as ssh-keygen -lf and 1Password show it>",
+      "comment": "<the public key's comment>",
+      "alg": "RSA-OAEP-256",
+      "ciphertext": "<base64>"
+    }
+  ]
+}
+```
+
+## Recovering it
+
+Each recipient runs a recovery drill once after a key is created, and whenever they change
+devices. It decrypts the key and prints only its id. Compare that with the id on the admin page's
+Keys view: the escrow file names a key id, but only the Worker shows which key is live.
+Run it on a machine you trust, because the private key leaves 1Password for the pipe:
+
+```sh
+op read "op://<vault>/<item>/private key" \
+  | bunx --no-install portona-keys recover keys/<file>.json --check
+```
+
+`recover` reads the private key on stdin as unencrypted PKCS#8 (`-----BEGIN PRIVATE KEY-----`), the
+form 1Password exports. OpenSSH, PKCS#1 and passphrase-protected keys are refused. It finds
+the entry matching that key's fingerprint, refuses a key that isn't a recipient, and checks that the
+key it decrypts has the file's key id.
+
+To put the key back on a Worker that lost it, pipe it straight into cf. Without `--check`, `recover`
+writes the key to stdout, and refuses if stdout is a terminal:
+
+```sh
+op read "op://<vault>/<item>/private key" \
+  | bunx --no-install portona-keys recover keys/<file>.json \
+  | jq -Rn '{PORTONA_WRAPPING_KEY: {type: "secret_text", text: input}}' \
+  | bunx --no-install cf workers secrets bulk-edit --worker <worker> --secrets @/dev/stdin
+```
+
+Put back only the key the escrow names. A different key would strand every data key the old one
+wrapped.
+
+Recovery doesn't depend on Portona. Any recipient can open their entry with OpenSSL, which returns
+the key's 32 raw bytes; the final `base64` turns them into the Worker secret's form:
+
+```sh
+jq -r '.recipients[0].ciphertext' keys/<file>.json | base64 -d \
+  | openssl pkeyutl -decrypt -inkey <private key file> \
+    -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
+  | base64
+```
+
+## Limits
+
+- **Recipients are fixed when the key is created.** Adding someone to `portona-recipients.pub`
+  covers the next key, not the current one. `portona-keys` can't yet re-escrow an existing key.
+- **Removing a recipient doesn't revoke them.** The escrow file stays in the repository's history,
+  so a removed recipient's private key still opens it. Treat their leaving like a lost key: the fix
+  is a new wrapping key, which needs the data-key rotation that Portona doesn't have yet.
+- **`init` trusts the checkout it runs in.** It reads `portona-recipients.pub` from disk, so run it
+  from a clean checkout of the reviewed branch, not one with local edits.
+- **One `init` at a time.** The check for an existing key and the write that sets it aren't atomic,
+  so two runs at once could each set a key, and the second would replace the first.
+- **The machine that runs `init` holds the key** in memory for a moment, and the cf login could set
+  any Worker secret anyway. Run it where you'd run a deploy, and push the escrow file before you do
+  anything else. If `init` fails after cf accepted the key, keep the escrow file: it may be the only
+  copy.

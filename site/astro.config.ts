@@ -17,6 +17,7 @@ export default defineConfig({
         "@fontsource-variable/geist",
         "@fontsource-variable/geist-mono",
         "./src/styles/portona.css",
+        "./src/styles/diagram.css",
       ],
       sidebar: [
         {
@@ -25,7 +26,12 @@ export default defineConfig({
         },
         {
           label: "Operating",
-          items: ["admin-pages", "backups-and-recovery", "rotating-the-master-key"],
+          items: [
+            "admin-pages",
+            "backups-and-recovery",
+            "rotating-the-master-key",
+            "wrapping-key-escrow",
+          ],
         },
         {
           label: "Reference",
