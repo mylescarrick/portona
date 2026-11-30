@@ -7,7 +7,7 @@
     },
     "portona": {
       "name": "portona",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "bin": {
         "portona-assemble": "bin/portona-assemble.ts",
         "broker-run": "client/broker-run.ts",
