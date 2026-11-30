@@ -17,6 +17,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The docs push below needs history to prove it's a fast-forward.
+          fetch-depth: 0
       - run: npm install -g "$(jq -r .packageManager package.json)"
       - run: bun install --frozen-lockfile
       - name: Tag matches portona/package.json
