@@ -37,6 +37,10 @@ of at most 16 KB. Values are typed into password fields and never sent back. Eac
 compare-and-swap on the secret's version, and its audit row, with your email as the actor, commits
 in the same batch.
 
+An environment whose ID disagrees with the [environment ledger](/policies/#environments) is marked
+**ID conflict**, with the reason and the way out. Its exchanges and changes are refused until the
+configuration or the ledger is fixed.
+
 ## Inventory
 
 - **Details.** Each secret can carry an owner, a date to rotate it by and notes, such as where it

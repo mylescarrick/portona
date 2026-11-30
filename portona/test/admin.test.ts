@@ -359,6 +359,32 @@ describe("admin API", () => {
     expect(await secretRow("BIG")).toBeNull()
   })
 
+  test("refuses changes to an environment the ledger holds under another ID, and lists why", async () => {
+    // The ledger already has webapp/preview live under an older ID, as after
+    // the configuration recreated the name.
+    await db
+      .prepare("insert into environments (id, name, first_seen_at) values (?, ?, ?)")
+      .bind("env_previewold1", "webapp/preview", "2026-11-01T00:00:00.000Z")
+      .run()
+    const set = await call({
+      path: "/admin/api/set",
+      body: { bundle: "webapp/preview", name: "API_KEY", value: "v" },
+    })
+    expect(set).toEqual({ status: 409, text: '{"error":"environment_mismatch"}' })
+    const written = await db
+      .prepare("select count(*) as n from secrets where bundle = 'webapp/preview'")
+      .first<{ n: number }>()
+    expect(written!.n).toBe(0)
+
+    const { bundles } = JSON.parse((await call({})).text) as {
+      bundles: Array<{ bundle: string; ledger?: unknown }>
+    }
+    expect(bundles.find((b) => b.bundle === "webapp/preview")!.ledger).toMatchObject({
+      kind: "recreated",
+      ledger: { id: "env_previewold1", name: "webapp/preview" },
+    })
+  })
+
   test("deletes a secret once; deleting a missing one is a 404 with no audit row", async () => {
     await call({ path: "/admin/api/set", body: { bundle: "acme/sync", name: "GONE", value: "v" } })
     const del = () =>

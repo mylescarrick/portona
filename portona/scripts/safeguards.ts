@@ -62,9 +62,8 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     find: `  yield* claimJti(replayKey(claims), claims.exp + CLOCK_SKEW_SECONDS)
 
   const access = yield* Access
-  if (!environmentFor(access, input.environment)) {
-    return yield* new Refused({ reason: "unknown_bundle" })
-  }
+  const environment = environmentFor(access, input.environment)
+  if (!environment) return yield* new Refused({ reason: "unknown_bundle" })
   const grantIds = yield* allowedBy(
     access.grants,
     input.environment,
@@ -74,9 +73,8 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
   )
 `,
     replace: `  const access = yield* Access
-  if (!environmentFor(access, input.environment)) {
-    return yield* new Refused({ reason: "unknown_bundle" })
-  }
+  const environment = environmentFor(access, input.environment)
+  if (!environment) return yield* new Refused({ reason: "unknown_bundle" })
   const grantIds = yield* allowedBy(
     access.grants,
     input.environment,
@@ -184,6 +182,30 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     find: "if (both.length > 0) {",
     replace: "if (false) {",
     test: ["test/config.test.ts", "a name in both PORTONA_POLICIES and PORTONA_ACCESS is refused"],
+  },
+  {
+    id: "ledger-renamed",
+    rule: "A configuration can't move an environment's ID to another name, taking its secrets",
+    file: "src/ledger.ts",
+    find: 'if (byId && byId.name !== name) return { kind: "renamed", ledger: byId }',
+    replace: "",
+    test: ["test/ledger.test.ts", "refuses a configuration that renames an environment"],
+  },
+  {
+    id: "ledger-recreated",
+    rule: "A name recreated under a new ID doesn't inherit the old ID's secrets",
+    file: "src/exchange.ts",
+    find: "if (conflict) {",
+    replace: 'if (conflict && conflict.kind !== "recreated") {',
+    test: ["test/ledger.test.ts", "recreates a name under a new ID"],
+  },
+  {
+    id: "restore-retired",
+    rule: "A restore never brings back secrets of a name retired since they were written",
+    file: "src/backup.ts",
+    find: "and retired_at > ?)",
+    replace: "and retired_at < ?)",
+    test: ["test/ledger.test.ts", "a restore skips secrets written before their name was retired"],
   },
   {
     id: "public-paths",

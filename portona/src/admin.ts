@@ -3,6 +3,7 @@ import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
 import { BundleName, decodeAdminConfig, SecretName } from "./config"
 import { MasterKeys, MAX_VALUE_BYTES } from "./crypto"
 import { inMaintenance, json, readCapped, servicesFor, type PortonaEnv } from "./http"
+import { conflictOf, listLedger, recordEnvironment } from "./ledger"
 import { Access, environmentFor } from "./policies"
 import {
   deleteFederation,
@@ -121,6 +122,17 @@ const requireEnvironment = (bundle: string) =>
     }
   })
 
+// Every change to a configured environment with an ID needs it to match the
+// ledger, recording it if it's new. Rows of an environment no longer
+// configured can still be cleaned up.
+const requireLedger = (bundle: string) =>
+  Effect.gen(function* () {
+    const id = environmentFor(yield* Access, bundle)?.id
+    if (id && (yield* recordEnvironment(id, bundle))) {
+      return yield* new HttpError({ status: 409, error: "environment_mismatch" })
+    }
+  })
+
 const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: string, env: AdminEnv) {
   switch (`${request.method} ${url.pathname}`) {
     case "GET /admin/api/bundles": {
@@ -128,6 +140,7 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
       const { current } = yield* MasterKeys
       const secrets = yield* listSecrets()
       const federations = yield* listFederations()
+      const ledger = yield* listLedger()
       const bundles = new Set([
         ...Object.keys(access.environments),
         ...secrets.map((s) => s.bundle),
@@ -143,6 +156,12 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
             bundle,
             // undefined for rows left behind by an environment no longer configured
             environment,
+            // Read only: listing never records. undefined for PORTONA_POLICIES
+            // bundles, which have no ID; null when the ledger agrees;
+            // "unrecorded" until its first use records it.
+            ledger: environment?.id
+              ? (conflictOf(ledger, environment.id, bundle) ?? null)
+              : undefined,
             grants: access.grants.filter((g) => g.environment === bundle),
             secrets: secrets.filter((s) => s.bundle === bundle),
             federations: federations.filter((f) => f.bundle === bundle),
@@ -157,6 +176,7 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     case "POST /admin/api/set": {
       const body = yield* readBody(request, SetRequest)
       yield* requireEnvironment(body.bundle)
+      yield* requireLedger(body.bundle)
       const result = yield* setSecret({ ...body, actor: admin }).pipe(
         Effect.catchTags({
           ValueTooLarge: () => Effect.fail(new HttpError({ status: 413, error: "too_large" })),
@@ -167,22 +187,26 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
     }
     case "POST /admin/api/delete": {
       const body = yield* readBody(request, DeleteRequest)
+      yield* requireLedger(body.bundle)
       const { deleted } = yield* deleteSecret({ ...body, actor: admin })
       return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
     }
     case "POST /admin/api/details": {
       const body = yield* readBody(request, DetailsRequest)
+      yield* requireLedger(body.bundle)
       const { updated } = yield* setDetails({ ...body, actor: admin })
       return updated ? json(200, { updated }) : json(404, { error: "not_found" })
     }
     case "POST /admin/api/federation": {
       const body = yield* readBody(request, FederationRequest)
       yield* requireEnvironment(body.bundle)
+      yield* requireLedger(body.bundle)
       yield* setFederation({ ...body, actor: admin })
       return json(200, { saved: true })
     }
     case "POST /admin/api/federation/delete": {
       const body = yield* readBody(request, DeleteFederationRequest)
+      yield* requireLedger(body.bundle)
       const { deleted } = yield* deleteFederation({ ...body, actor: admin })
       return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
     }

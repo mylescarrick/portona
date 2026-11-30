@@ -44,7 +44,10 @@ const V0_3 = {
 
 const unhex = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16))
 
-describe("upgrading a v0.3 database to 0002", () => {
+// 0003 only adds the ledger table, so the same upgrade covers it: a v0.4
+// deployment's statements are v0.3's plus the details and federations below,
+// none of which touch the ledger.
+describe("upgrading a v0.3 database to today's schema", () => {
   test("keeps its secrets, audit history and used tokens, and v0.3 still works on it", async () => {
     const keys = {
       current: await Effect.runPromise(importMasterKey(FIXTURE_KEYS.current)),

@@ -99,7 +99,8 @@ it off. Remove it and deploy to reopen.
 2. **Recover**, in one of three ways:
    - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret replaces
      the row of the same bundle and name; other rows, and the record of used tokens, are kept. The
-     batch runs as one transaction and adds a `restore` audit row.
+     environment ledger only fills gaps, and secrets of a name retired since they were written are
+     skipped. The batch runs as one transaction and adds a `restore` audit row.
 
      ```sh
      bunx --no-install portona-restore backups/2026-11-28.json > restore.json

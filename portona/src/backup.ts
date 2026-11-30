@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Schema } from "effect"
 import { MasterKeys } from "./crypto"
+import { listLedger } from "./ledger"
 import { listFederations, loadAllSecrets } from "./store"
 
 // The daily backup: every secrets row as stored, still encrypted, and every
@@ -51,6 +52,17 @@ export const Backup = Schema.Struct({
       }),
     ),
   ),
+  // From 0.5: the environment ledger.
+  environments: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        first_seen_at: Schema.String,
+        retired_at: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 })
 export type Backup = typeof Backup.Type
 
@@ -68,6 +80,7 @@ export const backupSecrets = Effect.fnUntraced(function* () {
     key_id: current.id,
     secrets: rows.map((row) => ({ ...row, iv: hex(row.iv), ciphertext: hex(row.ciphertext) })),
     federations: yield* listFederations(),
+    environments: yield* listLedger(),
   }
   const key = `${PREFIX}${createdAt.slice(0, 10)}.json`
   yield* Effect.promise(() =>
@@ -101,11 +114,25 @@ export const deleteOldBackups = Effect.fnUntraced(function* () {
 // row records the restore. Parameters are strings only, as `cf d1 query`
 // takes them, so a missing detail is sent as "" and stored as null; no
 // detail can be empty.
+//
+// The ledger restores first, and only fills gaps: a row whose ID or live name
+// the database already has is skipped, so the current ledger wins. A secret
+// or federation last written before its name was retired is skipped, so a
+// restore never hands a retired name's secrets to the environment that took
+// the name over.
+const notRetiredSince = "not exists (select 1 from environments where name = ? and retired_at > ?)"
+
 export const restoreBatch = (backup: Backup, restoredAt: string, source: string) => [
+  ...(backup.environments ?? []).map((row) => ({
+    sql: `insert or ignore into environments (id, name, first_seen_at, retired_at)
+          values (?, ?, ?, nullif(?, ''))`,
+    params: [row.id, row.name, row.first_seen_at, row.retired_at ?? ""],
+  })),
   ...backup.secrets.map((row) => ({
     sql: `insert or replace into secrets
             (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by, owner, expires_at, notes)
-          values (?, ?, ?, ?, unhex(?), unhex(?), ?, ?, nullif(?, ''), nullif(?, ''), nullif(?, ''))`,
+          select ?, ?, ?, ?, unhex(?), unhex(?), ?, ?, nullif(?, ''), nullif(?, ''), nullif(?, '')
+          where ${notRetiredSince}`,
     params: [
       row.bundle,
       row.name,
@@ -118,12 +145,15 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
       row.owner ?? "",
       row.expires_at ?? "",
       row.notes ?? "",
+      row.bundle,
+      row.updated_at,
     ],
   })),
   ...(backup.federations ?? []).map((row) => ({
     sql: `insert or replace into federations
             (bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
-          values (?, ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?)`,
+          select ?, ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?
+          where ${notRetiredSince}`,
     params: [
       row.bundle,
       row.name,
@@ -135,6 +165,8 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
       row.verified_at ?? "",
       row.updated_at,
       row.updated_by,
+      row.bundle,
+      row.updated_at,
     ],
   })),
   {

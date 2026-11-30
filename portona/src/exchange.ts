@@ -1,5 +1,6 @@
 import { Clock, Effect } from "effect"
 import { decrypt, type DecryptFailed } from "./crypto"
+import { recordEnvironment } from "./ledger"
 import { Access, allowedBy, environmentFor } from "./policies"
 import { isUnsigned, outcomeOf, Refused, type JwksUnavailable } from "./refusal"
 import { claimJti, loadBundle, writeAudit } from "./store"
@@ -82,9 +83,8 @@ const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: Claims)
   yield* claimJti(replayKey(claims), claims.exp + CLOCK_SKEW_SECONDS)
 
   const access = yield* Access
-  if (!environmentFor(access, input.environment)) {
-    return yield* new Refused({ reason: "unknown_bundle" })
-  }
+  const environment = environmentFor(access, input.environment)
+  if (!environment) return yield* new Refused({ reason: "unknown_bundle" })
   const grantIds = yield* allowedBy(
     access.grants,
     input.environment,
@@ -92,6 +92,14 @@ const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: Claims)
     input.names,
     yield* Clock.currentTimeMillis,
   )
+  // An environment with an ID must match the ledger, or the secrets stored
+  // under its name may belong to another environment.
+  if (environment.id) {
+    const conflict = yield* recordEnvironment(environment.id, input.environment)
+    if (conflict) {
+      return yield* new Refused({ reason: "environment_mismatch", detail: conflict.kind })
+    }
+  }
 
   // Every name asked for must exist before anything is decrypted.
   const rows = yield* loadBundle(input.environment, input.names)

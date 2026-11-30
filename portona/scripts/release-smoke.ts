@@ -140,6 +140,13 @@ export default defineConfig(({ mode }) => ({
     )
   }
 
+  const retire = run(["bunx", "portona-ledger", "retire", "acme/app", "--by", "smoke"], dir)
+  check(
+    retire.code === 0 && retire.output.includes("update environments set retired_at"),
+    "portona-ledger writes a retire batch",
+    retire.output,
+  )
+
   const invalid = run(["bunx", "portona-assemble", "--mode", "invalid"], dir)
   check(
     invalid.code !== 0 && invalid.output.includes("invalid access configuration"),

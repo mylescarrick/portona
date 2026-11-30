@@ -59,16 +59,41 @@ Pass it with `PORTONA_ACCESS: bindings.json(access)` in `cloudflare.config.ts`.
 
 - **Names** are `app/environment`: lowercase letters, digits and hyphens on each side.
 - **IDs** are `env_` and 8 to 32 lowercase letters or digits, unique in the deployment. Generate one
-  when you create the environment, and never reuse it. In 0.4 the ID only labels audit rows: the
-  audit log records it with each exchange.
-- **Secrets are keyed by name.** Stored secrets, their encryption and federations still belong to
-  the environment's name, not its ID. Renaming an environment leaves its secrets behind, and
-  deleting one and later creating another with the same name, even with a new ID, gives the new one
-  the old secrets. Treat a name as used for good, and give a new trust boundary a new name. A later
-  release binds secrets to the ID.
+  when you create the environment, and never reuse it, even after retiring it. The audit log records
+  it with each exchange.
+- **The ledger pins each name to its ID.** Stored secrets and federations still belong to the
+  environment's name. So that a renamed or recreated environment can't pick up another's secrets,
+  the Worker records the first ID it sees for each name, at its first exchange, admin change or
+  daily cron, and refuses exchanges and admin changes (`environment_mismatch`) for an environment
+  that disagrees with that record:
+  - **Renamed:** the configuration gives an ID another name. An ID can't move: rename it back, or
+    give the environment a new ID.
+  - **Recreated:** the configuration gives a name a new ID while the ledger holds it under the old
+    one. [Retire the name](#retiring-a-name) to let the old secrets go.
+  - **Retired:** the ID was retired. Give the environment a new one.
+
+  The daily cron fails, naming each conflict, so a mistaken deploy shows within a day even if
+  nothing uses the environment. `PORTONA_POLICIES` environments have no ID and aren't in the ledger.
+
 - **Production is marked protected.** A name ending in `/production` must set `protected: true`. In
   0.4 the flag changes nothing else, since every grant lives in git; later releases will keep
   protected environments' grants in git only when grants can be made elsewhere.
+
+### Retiring a name
+
+Retiring deletes a name's secrets and federations and frees the name for a new ID. Check on the admin
+page which secrets it holds, then:
+
+```sh
+bunx --no-install portona-ledger retire webapp/staging --by you@example.com > retire.json
+bunx --no-install cf d1 query <database-id> --batch @retire.json
+```
+
+The batch runs as one transaction: it adds a `retire` audit row naming the secrets let go, deletes
+them and the name's federations, and marks the ledger row retired. It fails and changes nothing if
+the ledger holds no live row for the name. Restores skip secrets and federations written before
+their name was retired, so a backup can't bring them back; set any value the new environment needs
+again.
 
 ## Grants
 

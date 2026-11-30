@@ -62,6 +62,11 @@ merges both and decides each request (`allowedBy`). Decode both strictly
 match on `email` or `workspace_id` claims. Grants only ever add access: never let one grant narrow
 or veto another, and check every requested name before decrypting anything.
 
+Secrets and federations are stored by environment name, so every exchange or admin change of an
+environment with an ID first checks it against the environment ledger (`recordEnvironment` in
+`src/ledger.ts`), after the token or admin is verified. A conflict is refused, never repaired: only
+`portona-ledger retire` changes a name's ID.
+
 ## Migrations
 
 Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps

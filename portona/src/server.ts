@@ -3,7 +3,10 @@ import { env } from "cloudflare:workers"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
+import { MasterKeys } from "./crypto"
 import { masterKeysFor } from "./http"
+import { recordConfigured } from "./ledger"
+import { loadAccess } from "./policies"
 import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
 
 // Paths anyone may reach. Every other path, /admin included, goes through
@@ -31,7 +34,13 @@ export default {
   // Daily. Each task runs even if another fails; any failure fails the run,
   // so it shows in the Worker's logs.
   async scheduled() {
-    const tasks = [backupSecrets(), deleteOldBackups(), deleteExpiredJtis(), deleteOldAudit()]
+    const tasks: ReadonlyArray<Effect.Effect<unknown, unknown, Db | Backups | MasterKeys>> = [
+      Effect.flatMap(loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS), recordConfigured),
+      backupSecrets(),
+      deleteOldBackups(),
+      deleteExpiredJtis(),
+      deleteOldAudit(),
+    ]
     const exits = await Effect.runPromise(
       Effect.forEach(tasks, (task) => Effect.exit(task)).pipe(
         Effect.provide(

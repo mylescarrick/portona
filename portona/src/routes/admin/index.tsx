@@ -84,9 +84,16 @@ export const Route = createFileRoute("/admin/")({ ssr: false, component: Admin }
 type Bundle = {
   bundle: string
   environment?: { id: string | null; protected: boolean }
+  // Set when the environment's ID and name disagree with the ledger, which
+  // then refuses its exchanges and changes.
+  ledger?: Conflict | "unrecorded" | null
   grants: Array<Grant>
   secrets: Array<SecretInfo>
   federations: Array<Federation>
+}
+type Conflict = {
+  kind: "retired" | "renamed" | "recreated"
+  ledger: { id: string; name: string }
 }
 type Bundles = { admin: string; keyId: string; maintenance: boolean; bundles: Array<Bundle> }
 type View = "bundles" | "audit" | "keys"
@@ -423,6 +430,53 @@ function StatusPill({ tone, children }: { tone: keyof typeof TONES; children: Re
   )
 }
 
+// Why the ledger refuses this environment, and the way out.
+function LedgerConflict({
+  bundle,
+  id,
+  conflict,
+}: {
+  bundle: string
+  id: string
+  conflict: Conflict
+}) {
+  const held = <span className="font-mono">{conflict.ledger.id}</span>
+  const message = {
+    recreated: (
+      <>
+        The ledger holds this name under {held}, and its secrets may belong to that environment. To
+        let them go and use the new ID, retire the name:
+      </>
+    ),
+    renamed: (
+      <>
+        The ledger has <span className="font-mono">{id}</span> as{" "}
+        <span className="font-mono">{conflict.ledger.name}</span>. An ID can't move to another name:
+        rename it back, or give this environment a new ID.
+      </>
+    ),
+    retired: (
+      <>
+        <span className="font-mono">{id}</span> was retired and can't be used again. Give this
+        environment a new ID.
+      </>
+    ),
+  }[conflict.kind]
+  return (
+    <div className="flex gap-2 border-t bg-muted/40 px-5 py-3 text-sm">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+      <div className="min-w-0 space-y-1.5">
+        <p>Exchanges and changes are refused. {message}</p>
+        {conflict.kind === "recreated" && (
+          <code className="block rounded-md bg-muted px-2 py-1 font-mono text-xs break-words">
+            portona-ledger retire {bundle} --by you@example.com
+          </code>
+        )}
+      </div>
+    </div>
+  )
+}
+
 const headCell =
   "h-9 font-mono text-[11px] font-normal tracking-wide text-muted-foreground uppercase"
 
@@ -504,17 +558,19 @@ function BundlesView({
         </div>
       </Card>
 
-      {data.bundles.map(({ bundle, environment, grants, secrets: rows, federations }) => {
+      {data.bundles.map(({ bundle, environment, ledger, grants, secrets: rows, federations }) => {
         const configured = environment !== undefined
+        const conflict = typeof ledger === "object" && ledger !== null ? ledger : undefined
         return (
           <Card key={bundle} className="gap-0 py-0">
             <div className="flex items-center justify-between gap-4 px-5 py-4">
               <div className="flex min-w-0 items-center gap-3">
-                <IconTile icon={Package} tone={configured ? "neutral" : "warning"} />
+                <IconTile icon={Package} tone={configured && !conflict ? "neutral" : "warning"} />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium break-all">{bundle}</span>
                     {environment?.protected && <StatusPill tone="info">Protected</StatusPill>}
+                    {conflict && <StatusPill tone="warning">ID conflict</StatusPill>}
                   </div>
                   <div className="text-muted-foreground">
                     {rows.length} {rows.length === 1 ? "secret" : "secrets"}
@@ -531,7 +587,7 @@ function BundlesView({
                   </div>
                 </div>
               </div>
-              {configured && (
+              {configured && !conflict && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" size="sm">
@@ -553,6 +609,9 @@ function BundlesView({
                 </DropdownMenu>
               )}
             </div>
+            {conflict && environment?.id && (
+              <LedgerConflict bundle={bundle} id={environment.id} conflict={conflict} />
+            )}
             {grants.length > 0 && <GrantList grants={grants} />}
             {rows.length === 0 ? (
               <p className="border-t px-5 py-4 text-muted-foreground">

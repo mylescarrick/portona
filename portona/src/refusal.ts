@@ -30,6 +30,9 @@ export const RefusalReason = Schema.Literals([
   "name_not_granted",
   // The detail is a name the environment has no secret for.
   "name_missing",
+  // The configuration's ID or name for the environment disagrees with the
+  // ledger (src/ledger.ts). The detail is retired, renamed or recreated.
+  "environment_mismatch",
 ])
 export type RefusalReason = typeof RefusalReason.Type
 

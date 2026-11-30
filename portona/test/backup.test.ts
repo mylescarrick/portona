@@ -16,6 +16,7 @@ const restoreCli = join(import.meta.dir, "../bin/portona-restore.ts")
 const source = await startMiniflare()
 const target = await startMiniflare()
 const frozenTarget = await startMiniflare()
+const frozenV041Target = await startMiniflare()
 
 const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const oldKey = await Effect.runPromise(importMasterKey(randomKey()))
@@ -218,6 +219,69 @@ effect(
         db.prepare("select distinct owner, expires_at, notes from secrets").all(),
       )
       expect(details.results).toEqual([{ owner: null, expires_at: null, notes: null }])
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a backup v0.4 wrote restores its details and federations into today's schema",
+  () =>
+    Effect.gen(function* () {
+      // Written by v0.4.1's own code: the first format with details and
+      // federations, which 0.5 restores through new statements.
+      const fixture = join(import.meta.dir, "fixtures/backup-v0.4.1.json")
+      const cli = Bun.spawnSync(["bun", restoreCli, fixture])
+      expect(cli.exitCode).toBe(0)
+      const batch = JSON.parse(cli.stdout.toString()) as Array<{ sql: string; params: string[] }>
+      const { db } = frozenV041Target
+      yield* Effect.promise(() => db.batch(batch.map((q) => db.prepare(q.sql).bind(...q.params))))
+
+      const keys = {
+        current: yield* importMasterKey(FIXTURE_KEYS.current),
+        previous: yield* importMasterKey(FIXTURE_KEYS.previous),
+      }
+      const rows = yield* Effect.gen(function* () {
+        const values: Record<string, unknown> = {}
+        for (const bundle of ["acme/sync", "acme/deploy"]) {
+          for (const row of yield* loadBundle(bundle)) {
+            values[`${bundle}/${row.name}`] = yield* decrypt(row, row)
+          }
+        }
+        return values
+      }).pipe(Effect.provide(Layer.merge(Layer.succeed(Db, db), Layer.succeed(MasterKeys, keys))))
+      expect(rows).toEqual({
+        "acme/deploy/DEPLOY_KEY": "deploy-plaintext",
+        "acme/sync/EMDASH_TOKEN": "emdash-v2 ✓",
+        "acme/sync/OLD_TOKEN": "old-plaintext",
+      })
+      const details = yield* Effect.promise(() =>
+        db.prepare("select name, owner, expires_at, notes from secrets order by name").all(),
+      )
+      expect(details.results).toEqual([
+        { name: "DEPLOY_KEY", owner: null, expires_at: null, notes: null },
+        {
+          name: "EMDASH_TOKEN",
+          owner: "Ops",
+          expires_at: "2027-06-30",
+          notes: "Rotate with the CMS",
+        },
+        { name: "OLD_TOKEN", owner: null, expires_at: null, notes: null },
+      ])
+      const federations = yield* Effect.promise(() =>
+        db
+          .prepare("select bundle, name, provider, subject, owner, verified_at from federations")
+          .all(),
+      )
+      expect(federations.results).toEqual([
+        {
+          bundle: "acme/deploy",
+          name: "AZURE",
+          provider: "entra",
+          subject: "repo:acme/app:environment:production",
+          owner: "Platform",
+          verified_at: "2026-11-30T02:15:13.352Z",
+        },
+      ])
     }),
   Layer.empty,
 )

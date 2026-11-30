@@ -135,6 +135,14 @@ const mf = new Miniflare({
 // one in a bundle no policy names, and a few exchange audit rows.
 const db = await mf.getD1Database("DB")
 await applyMigrations(db)
+// CONFLICT=1 shows webapp/staging recreated: the ledger holds the name under
+// an older ID.
+if (process.env.CONFLICT) {
+  await db
+    .prepare("insert into environments (id, name, first_seen_at) values (?, ?, ?)")
+    .bind("env_1a7c0r2b5e", "webapp/staging", "2026-10-02T03:00:00.000Z")
+    .run()
+}
 const withKey = (key: string) =>
   Effect.provide(
     Layer.merge(
