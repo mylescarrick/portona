@@ -82,8 +82,8 @@ const draw = (svg: SVGSVGElement, d: Diagram, lay: Layout) => {
     )
   }
   for (const key in lay.nodes) {
-    const [x, y, w, h] = lay.nodes[key]!
-    const [name, sub] = d.nodes[key]!
+    const [x, y, w, h] = lay.nodes[key]
+    const [name, sub] = d.nodes[key]
     const n = el("g", { class: d.hot.has(key) ? "node hot" : "node" })
     n.append(el("rect", { x, y, width: w, height: h, rx: 6 }))
     n.append(el("text", { class: "name", x: x + 10, y: y + h / 2 - 3 }, lay.names?.[key] ?? name))
@@ -112,7 +112,7 @@ export const mount = (selector: string, d: Diagram) => {
   for (const svg of document.querySelectorAll<SVGSVGElement>(selector)) {
     let current: Layout | undefined
     new ResizeObserver(([entry]) => {
-      const next = entry!.contentRect.width >= 600 ? d.wide : d.narrow
+      const next = entry.contentRect.width >= 600 ? d.wide : d.narrow
       if (next !== current) draw(svg, d, (current = next))
     }).observe(svg.parentElement!)
   }
