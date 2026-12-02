@@ -1,6 +1,6 @@
 ---
 title: Wrapping key escrow
-description: How portona-keys creates a deployment's wrapping key, escrows it to the team's SSH keys, and recovers it.
+description: What the master, wrapping and data keys are for, and how portona-keys creates the wrapping key, escrows it to the team's SSH keys, and recovers it.
 ---
 
 import EscrowDiagram from "../../components/EscrowDiagram.astro"
@@ -14,6 +14,45 @@ public keys, committed to the deployment repository. Creating the key needs no p
 only a cf login that can write Workers and push access to the deployment repository, so an agent
 can do it. Opening the escrow needs one
 recipient's private key, which never leaves their password manager.
+
+## What the keys are for
+
+Portona has three kinds of key. Before v0.6, one master key encrypted every secret in a deployment,
+and secrets were filed under their environment's name, so renaming an environment stranded its
+secrets and recreating a name could hand the old secrets to a new environment. Data keys fix both:
+each environment gets its own key, bound to its ID.
+
+| Key                                  | What it encrypts                                                | Where it lives                                       | If it's lost                                                                   |
+| ------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Master key, `BROKER_MASTER_KEY`      | Every secret in the `secrets` table, which exchanges read today | Worker secret; you keep a copy with its key id       | Every master-key row and backup is unreadable                                  |
+| Wrapping key, `PORTONA_WRAPPING_KEY` | Only the data keys, never a secret directly                     | Worker secret; escrowed in the deployment repository | Every data key it wrapped, and so every value stored under them, is unreadable |
+| Data key, one per environment        | That environment's secrets, in `secrets_v2`                     | D1 `data_keys`, only ever stored wrapped             | Created on the first write; the wrapping key is what has to survive            |
+
+- **A data key is random and never leaves the Worker unwrapped.** The Worker creates it on the first
+  admin write to an environment the [ledger](/policies/#environments) holds live, and stores it
+  wrapped with AES-256-GCM. The wrap's authenticated data names the deployment's audience, the
+  environment ID, the key's version and the wrapping key's id, so a wrapped key copied to another
+  environment, version or deployment won't unwrap.
+- **Each data-keyed secret is bound to its environment's ID**, with its name and version, as
+  authenticated data, so a ciphertext copied to another row or environment won't decrypt.
+- **The wrapping key is one small secret that guards many keys.** It stays the same while data keys
+  come and go, which is why it's worth escrowing carefully. It must differ from both master keys;
+  the Worker refuses one that matches.
+
+### Where this stands
+
+Data keys are being introduced in phases, so any earlier release keeps working on the same database:
+
+- **Now (v0.6):** with the wrapping key set, every admin change to a `PORTONA_ACCESS` environment
+  writes the value both ways in one transaction: under the master key and under the environment's
+  data key. Exchanges still read the master-key rows, which stay complete. Backups don't include
+  the data-keyed copies yet, because they hold nothing the master-key rows don't.
+- **Next:** existing secrets are copied across, reads move to the data-keyed rows one environment
+  at a time, backups gain the data keys, and a later release makes the data-keyed rows the only
+  copy. From then on, losing the wrapping key loses the secrets, which is why its escrow comes
+  first.
+
+## How escrow works
 
 <EscrowDiagram />
 
