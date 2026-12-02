@@ -43,7 +43,8 @@ and admin pages; Effect holds the domain logic.
   it to `PUBLIC_PATHS`. Never add TanStack server functions; privileged code lives under
   `/admin/api`. Admin responses never include secret values.
 - Audit rows are written only for tokens whose signature verified; earlier failures are logged.
-  `PORTONA_MAINTENANCE: "on"` refuses exchanges and admin changes without writing to D1.
+  `PORTONA_MAINTENANCE: "on"` refuses exchanges and admin changes without writing to D1, and the
+  daily cron skips every task.
 - The daily cron (`scheduled` in `src/server.ts`) backs up to R2 and prunes; `src/backup.ts` owns
   the backup format and `bin/portona-restore.ts` turns a backup into a `cf d1 query --batch` file.
 

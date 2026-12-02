@@ -21,6 +21,8 @@ see [Wrapping key escrow](/wrapping-key-escrow/).
 
 With `PORTONA_MAINTENANCE: bindings.text("on")` in the deployment's config, the Worker refuses
 exchanges (503) and admin changes, and writes nothing to D1 for them. The admin page shows a banner.
+The daily cron does nothing either, so it can't replace the day's backup with a copy of a database
+mid-recovery, or record the configured environments ahead of the ledger being restored.
 It's a binding rather than a database row, so restoring or rolling back the database can't turn it
 off. Remove it and deploy to reopen.
 

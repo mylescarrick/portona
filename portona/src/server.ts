@@ -4,7 +4,7 @@ import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
 import { MasterKeys } from "./crypto"
-import { masterKeysFor } from "./http"
+import { inMaintenance, masterKeysFor } from "./http"
 import { recordConfigured } from "./ledger"
 import { loadAccess } from "./policies"
 import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
@@ -32,8 +32,14 @@ export default {
   },
 
   // Daily. Each task runs even if another fails; any failure fails the run,
-  // so it shows in the Worker's logs.
+  // so it shows in the Worker's logs. In maintenance it does nothing: a
+  // backup of a database mid-recovery would replace the day's good one, and
+  // recording the ledger would pre-empt the ledger being restored.
   async scheduled() {
+    if (inMaintenance(env)) {
+      console.warn("maintenance: daily tasks skipped")
+      return
+    }
     const tasks: ReadonlyArray<Effect.Effect<unknown, unknown, Db | Backups | MasterKeys>> = [
       Effect.flatMap(loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS), recordConfigured),
       backupSecrets(),

@@ -67,50 +67,56 @@ const accessToken = () =>
     .sign(accessKey.privateKey)
 
 const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
-const mf = new Miniflare({
-  // Serves /cdn-cgi/local/scheduled, to run the cron.
-  unsafeTriggerHandlers: true,
-  workers: [
-    {
-      config: {
-        name: "portona",
-        compatibilityDate: built.compatibilityDate,
-        compatibilityFlags: built.compatibilityFlags,
-        manifest: { mainModule: "index.js", modules },
-        env: {
-          DB: { type: "d1" },
-          BACKUPS: { type: "r2" },
-          BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
-          BROKER_MASTER_KEY: { type: "text", value: masterKey },
-          PORTONA_POLICIES: { type: "json", value: TEST_POLICIES },
-          PORTONA_ACCESS: { type: "json", value: TEST_ACCESS },
-          PORTONA_ADMIN: {
-            type: "json",
-            value: { teamDomain: ACCESS_TEAM, audience: ACCESS_AUD, emails: [ADMIN] },
+// The built Worker with its own D1 and R2, and any extra bindings.
+const startWorker = (extraEnv: Record<string, { type: "text"; value: string }> = {}) => {
+  const mf = new Miniflare({
+    // Serves /cdn-cgi/local/scheduled, to run the cron.
+    unsafeTriggerHandlers: true,
+    workers: [
+      {
+        config: {
+          name: "portona",
+          compatibilityDate: built.compatibilityDate,
+          compatibilityFlags: built.compatibilityFlags,
+          manifest: { mainModule: "index.js", modules },
+          env: {
+            ...extraEnv,
+            DB: { type: "d1" },
+            BACKUPS: { type: "r2" },
+            BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
+            BROKER_MASTER_KEY: { type: "text", value: masterKey },
+            PORTONA_POLICIES: { type: "json", value: TEST_POLICIES },
+            PORTONA_ACCESS: { type: "json", value: TEST_ACCESS },
+            PORTONA_ADMIN: {
+              type: "json",
+              value: { teamDomain: ACCESS_TEAM, audience: ACCESS_AUD, emails: [ADMIN] },
+            },
+            EXCHANGE_RATE_LIMIT: {
+              type: "rate-limit",
+              namespace: "1",
+              simple: { limit: 100, period: 60 },
+            },
           },
-          EXCHANGE_RATE_LIMIT: {
-            type: "rate-limit",
-            namespace: "1",
-            simple: { limit: 100, period: 60 },
+        },
+        dev: {
+          outboundService: {
+            type: "fetcher",
+            handler: (request) =>
+              request.url === `${AMP_ISSUER}/jwks.json` ||
+              request.url === ISSUERS["github-actions"].jwks
+                ? MiniflareResponse.json({ keys: [jwk] })
+                : request.url === `${ACCESS_TEAM}/cdn-cgi/access/certs`
+                  ? MiniflareResponse.json({ keys: [accessJwk] })
+                  : new MiniflareResponse("not found", { status: 404 }),
           },
         },
       },
-      dev: {
-        outboundService: {
-          type: "fetcher",
-          handler: (request) =>
-            request.url === `${AMP_ISSUER}/jwks.json` ||
-            request.url === ISSUERS["github-actions"].jwks
-              ? MiniflareResponse.json({ keys: [jwk] })
-              : request.url === `${ACCESS_TEAM}/cdn-cgi/access/certs`
-                ? MiniflareResponse.json({ keys: [accessJwk] })
-                : new MiniflareResponse("not found", { status: 404 }),
-        },
-      },
-    },
-  ],
-})
-afterAll(() => mf.dispose())
+    ],
+  })
+  afterAll(() => mf.dispose())
+  return mf
+}
+const mf = startWorker()
 
 const db = await mf.getD1Database("DB")
 await applyMigrations(db)
@@ -387,4 +393,22 @@ test("the daily cron writes an encrypted backup to R2", async () => {
   const text = await (await (await mf.getR2Bucket("BACKUPS")).get(backups.objects[0].key))!.text()
   expect(text).toContain("EMDASH_TOKEN")
   expect(text).not.toContain("emdash-1")
+})
+
+test("in maintenance, the daily cron writes nothing, so a recovery's backup and ledger stay as they are", async () => {
+  // Mid-recovery into a fresh database: migrated but empty, and today's
+  // backup in R2 is the one about to be restored.
+  const recovering = startWorker({ PORTONA_MAINTENANCE: { type: "text", value: "on" } })
+  const fresh = await recovering.getD1Database("DB")
+  await applyMigrations(fresh)
+  const bucket = await recovering.getR2Bucket("BACKUPS")
+  const key = `backups/${new Date().toISOString().slice(0, 10)}.json`
+  await bucket.put(key, "today's backup")
+  const response = await fetch(new URL("/cdn-cgi/local/scheduled", String(await recovering.ready)))
+  expect(response.status).toBe(200)
+  // Not replaced by a backup of the empty database...
+  expect(await (await bucket.get(key))!.text()).toBe("today's backup")
+  // ...and the configuration's environments not recorded ahead of the
+  // backup's ledger, which the restore only adds where there are gaps.
+  expect(await fresh.prepare("select count(*) as n from environments").first()).toEqual({ n: 0 })
 })

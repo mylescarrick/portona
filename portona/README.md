@@ -90,6 +90,8 @@ key with its id for at least 90 days.
 
 With `PORTONA_MAINTENANCE: bindings.text("on")` in the deployment's config, the Worker refuses
 exchanges (503) and admin changes, and writes nothing to D1 for them; the admin page shows a banner.
+The daily cron does nothing either, so it can't replace the day's backup with a copy of a database
+mid-recovery, or record the configured environments ahead of the ledger being restored.
 It is a binding rather than a database row, so restoring or rolling back the database cannot turn
 it off. Remove it and deploy to reopen.
 

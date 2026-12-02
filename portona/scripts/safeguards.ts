@@ -314,6 +314,15 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/crypto.test.ts", "a wrapped data key unwraps only"],
   },
   {
+    id: "maintenance-cron",
+    rule: "In maintenance the daily cron writes nothing, so a recovery's backup and ledger survive",
+    file: "src/server.ts",
+    find: "if (inMaintenance(env)) {",
+    replace: "if (inMaintenance(env) && false) {",
+    test: ["test/worker.test.ts", "in maintenance, the daily cron writes nothing"],
+    worker: true,
+  },
+  {
     id: "public-paths",
     rule: "Only the exact public paths skip the Access check",
     file: "src/server.ts",
