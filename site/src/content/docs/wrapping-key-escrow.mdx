@@ -46,15 +46,17 @@ Data keys are being introduced in phases, so any earlier release keeps working o
 - **Since v0.6.0:** with the wrapping key set, every admin change to a `PORTONA_ACCESS`
   environment writes the value both ways in one transaction: under the master key and under the
   environment's data key.
-- **Backfill (unreleased):** the Keys view's **Backfill data keys** copies existing secrets of
+- **Since v0.6.3, backfill:** the Keys view's **Backfill data keys** copies existing secrets of
   environments the ledger holds, a pass at a time, and never overwrites a change made while it
   runs. Secrets of `PORTONA_POLICIES` bundles and of names no longer configured are quarantined:
   they're never copied until their environment moves to `PORTONA_ACCESS` with an ID. Once every
   secret of an environment is copied, its exchanges read the data-keyed copies, but only while a
   copy matches its master-key row's version and IV; otherwise, and if the wrapping key or a copy
   fails, they read the master-key row. Writes stay dual, and the master-key rows stay complete.
-- **Next:** backups gain the data keys, and a later release makes the data-keyed rows the only
-  copy. From then on, losing the wrapping key loses the secrets, which is why its escrow comes
+- **Since v0.6.4:** backups hold the data keys, still wrapped, and the data-keyed copies, and
+  name the wrapping keys they need. Restoring a copy needs its wrapping key, so keep each escrow
+  for as long as a backup names its key.
+- **Next:** a later release makes the data-keyed rows the only copy. From then on, losing the wrapping key loses the secrets, which is why its escrow comes
   first.
 
 ## How escrow works

@@ -47,6 +47,10 @@ and admin pages; Effect holds the domain logic.
   daily cron skips every task.
 - The daily cron (`scheduled` in `src/server.ts`) backs up to R2 and prunes; `src/backup.ts` owns
   the backup format and `bin/portona-restore.ts` turns a backup into a `cf d1 query --batch` file.
+  The backup is one snapshot (format 2), read in one batch: the ledger, `secrets`, `data_keys`,
+  `secrets_v2` and federations. A restore reads formats 1 and 2, and keeps each older format's
+  frozen fixture in `test/fixtures`. It never restores a data key or copy of a retired environment
+  ID, and restores a copy only beside the exact data key it was encrypted with.
 
 ## Tests
 

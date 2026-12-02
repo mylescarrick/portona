@@ -78,8 +78,10 @@ router cannot read a path differently from that check. Requests that change anyt
 
 ## Backups and recovery
 
-A daily cron writes every secrets row, still encrypted, to the `BACKUPS` bucket as
-`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. D1 Time Travel also keeps 30
+A daily cron writes one snapshot of the database, still encrypted, to the `BACKUPS` bucket as
+`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. Format 2 (v0.6.4) holds the
+environment ledger, every secrets row, each environment's wrapped data keys and the copies under
+them, and every federation; `portona-restore` reads it and the earlier format 1. D1 Time Travel also keeps 30
 days of history.
 
 **Keep every master key for as long as a backup may need it.** Each row records the id of the key
@@ -101,8 +103,9 @@ it off. Remove it and deploy to reopen.
 2. **Recover**, in one of three ways:
    - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret replaces
      the row of the same bundle and name; other rows, and the record of used tokens, are kept. The
-     environment ledger only fills gaps, and secrets of a name retired since they were written are
-     skipped. The batch runs as one transaction and adds a `restore` audit row.
+     environment ledger and data keys only fill gaps, secrets of a name retired since they were
+     written are skipped, and a data-keyed copy comes back only beside the data key it was
+     encrypted with. The batch runs as one transaction and adds a `restore` audit row.
 
      ```sh
      bunx --no-install portona-restore backups/2026-11-28.json > restore.json

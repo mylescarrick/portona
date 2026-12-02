@@ -198,21 +198,6 @@ export const loadBundle = Effect.fnUntraced(function* (
   )
 })
 
-// Every stored row, still encrypted, for backups.
-export const loadAllSecrets = Effect.fnUntraced(function* () {
-  const db = yield* Db
-  const { results } = yield* Effect.promise(() =>
-    db
-      .prepare(
-        `select bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by,
-                owner, expires_at, notes
-         from secrets order by bundle, name`,
-      )
-      .all<StoredRow & { updated_at: string; updated_by: string } & SecretDetails>(),
-  )
-  return results.map(toSecretRow)
-})
-
 // Inventory about a secret, never its value: who owns it, the date it
 // should be rotated by, and notes such as where it is issued.
 export type SecretDetails = {

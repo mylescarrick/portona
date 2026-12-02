@@ -170,14 +170,16 @@ describe("the environment ledger", () => {
   )
 
   effect(
-    "a restore skips secrets written before their name was retired, and keeps the current ledger",
+    "a restore skips secrets, data keys and copies of a name retired since, and keeps the current ledger",
     () =>
       Effect.gen(function* () {
-        // A backup taken while rst/app was env_restore001, holding its secret.
+        // A backup taken while rst/app was env_restore001, holding its secret
+        // with its data key and data-keyed copy.
         const backup: Backup = {
-          format: "portona-backup/1",
+          format: "portona-backup/2",
           created_at: "2026-11-20T00:00:00.000Z",
           key_id: masterKey.id,
+          wrapping_key_ids: ["0000000000000000"],
           secrets: [
             {
               bundle: "rst/app",
@@ -190,12 +192,41 @@ describe("the environment ledger", () => {
               updated_by: "seed",
             },
           ],
+          data_keys: [
+            {
+              environment_id: "env_restore001",
+              version: 1,
+              wrapping_key_id: "0000000000000000",
+              iv: "01".repeat(12),
+              wrapped: "01".repeat(48),
+              state: "active",
+              created_at: "2026-11-20T00:00:00.000Z",
+            },
+          ],
+          secrets_v2: [
+            {
+              environment_id: "env_restore001",
+              name: "OLD_TOKEN",
+              version: 1,
+              data_key_version: 1,
+              iv: "02".repeat(12),
+              ciphertext: "02".repeat(32),
+              legacy_iv: "00".repeat(12),
+              owner: null,
+              expires_at: null,
+              notes: null,
+              updated_at: "2026-11-20T00:00:00.000Z",
+              updated_by: "seed",
+            },
+          ],
+          federations: [],
           environments: [
             {
               id: "env_restore001",
               name: "rst/app",
               first_seen_at: "2026-11-19T00:00:00.000Z",
               retired_at: null,
+              data_key_reads_at: "2026-11-19T00:00:00.000Z",
             },
           ],
         }
@@ -211,6 +242,16 @@ describe("the environment ledger", () => {
           { id: "env_restore001", retired_at: "2026-11-25T00:00:00.000Z" },
           { id: "env_restore002", retired_at: null },
         ])
+        // The retired ID's data key and copy stay gone too.
+        const left = yield* Effect.promise(() =>
+          db
+            .prepare(
+              `select (select count(*) from data_keys where environment_id = 'env_restore001') as keys,
+                      (select count(*) from secrets_v2 where environment_id = 'env_restore001') as copies`,
+            )
+            .first(),
+        )
+        expect(left).toEqual({ keys: 0, copies: 0 })
       }),
     Layer.empty,
   )

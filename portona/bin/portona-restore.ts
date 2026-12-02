@@ -6,7 +6,9 @@
 //
 // The batch runs as one transaction. Each backed-up secret replaces the row of
 // the same bundle and name; rows the backup does not hold are left alone. The
-// rows stay encrypted: the Worker needs the master keys whose ids they carry.
+// rows stay encrypted: the Worker needs the master keys whose ids they carry
+// and, for data-keyed copies, the wrapping keys their data keys name. Both
+// lists are printed to stderr. Reads formats 1 and 2.
 //
 // Turn on maintenance first, and follow "Recovering" in the README: restoring
 // into a fresh database loses the record of used tokens.
@@ -24,8 +26,16 @@ const backup = await Effect.runPromise(decodeBackup(await Bun.file(file).text())
     process.exit(1)
   },
 )
-const keyIds = [...new Set(backup.secrets.map((row) => row.key_id))]
+const keyIds = [...new Set(backup.secrets.map((row) => row.key_id))].sort()
+const v2 = backup.format === "portona-backup/2" ? backup : undefined
 console.error(
-  `${backup.secrets.length} secrets from ${backup.created_at}, encrypted with master key ${keyIds.join(", ") || "(none)"}`,
+  [
+    `${backup.format} from ${backup.created_at}`,
+    `${backup.secrets.length} secrets, encrypted with master key ${keyIds.join(", ") || "(none)"}`,
+    v2
+      ? `${v2.secrets_v2.length} data-keyed copies under ${v2.data_keys.length} data keys, wrapped with ${v2.wrapping_key_ids.join(", ") || "(none)"}`
+      : "no data keys: format 1",
+    `${backup.environments?.length ?? 0} ledger rows, ${backup.federations?.length ?? 0} federations`,
+  ].join("\n"),
 )
 console.log(JSON.stringify(restoreBatch(backup, new Date().toISOString(), file.split("/").pop()!)))

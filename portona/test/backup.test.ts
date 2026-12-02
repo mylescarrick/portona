@@ -2,13 +2,41 @@ import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { join } from "node:path"
 import { backupSecrets, Backups, BACKUP_RETENTION_DAYS, deleteOldBackups } from "../src/backup"
-import { decrypt, importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, listFederations, loadBundle, setDetails, setFederation, setSecret } from "../src/store"
+import {
+  decrypt,
+  decryptWithDataKey,
+  importMasterKey,
+  MasterKeys,
+  unwrapDataKey,
+  Wrapping,
+} from "../src/crypto"
+import {
+  Db,
+  listFederations,
+  listSecrets,
+  loadBundle,
+  setDetails,
+  setFederation,
+  setSecret,
+  switchDataKeyReads,
+} from "../src/store"
 import { effect, TEST_START } from "./effect"
 import { FIXTURE_KEYS } from "./fixtures/keys"
 import { startMiniflare } from "./miniflare"
 
 const restoreCli = join(import.meta.dir, "../bin/portona-restore.ts")
+
+type Batch = Array<{ sql: string; params: string[] }>
+// Turns a backup's text into its restore batch with the CLI, as a deployment would.
+const restoreWithCli = async (text: string) => {
+  const file = `${process.env.TMPDIR ?? "/tmp"}/portona-backup-${crypto.randomUUID()}.json`
+  await Bun.write(file, text)
+  const cli = Bun.spawnSync(["bun", restoreCli, file])
+  expect(cli.exitCode).toBe(0)
+  return { batch: JSON.parse(cli.stdout.toString()) as Batch, stderr: cli.stderr.toString() }
+}
+const runBatch = (db: D1Database, batch: Batch) =>
+  Effect.promise(() => db.batch(batch.map((q) => db.prepare(q.sql).bind(...q.params))))
 
 // A backup taken by the cron restores, with the CLI a deployment runs, into an
 // empty D1, and every value decrypts, including rows from a previous key.
@@ -17,6 +45,9 @@ const source = await startMiniflare()
 const target = await startMiniflare()
 const frozenTarget = await startMiniflare()
 const frozenV041Target = await startMiniflare()
+const frozenV063Target = await startMiniflare()
+const mixedTarget = await startMiniflare()
+const inPlaceTarget = await startMiniflare()
 
 const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const oldKey = await Effect.runPromise(importMasterKey(randomKey()))
@@ -71,7 +102,7 @@ effect(
       const text = yield* Effect.promise(async () => (await source.backups.get(key))!.text())
       for (const value of ["old-plaintext", "new-plaintext", "third-plaintext"])
         expect(text).not.toContain(value)
-      expect(JSON.parse(text)).toMatchObject({ format: "portona-backup/1", key_id: newKey.id })
+      expect(JSON.parse(text)).toMatchObject({ format: "portona-backup/2", key_id: newKey.id })
 
       // Restore with the CLI, as a deployment would.
       const file = `${process.env.TMPDIR ?? "/tmp"}/portona-backup-${crypto.randomUUID()}.json`
@@ -281,6 +312,247 @@ effect(
           owner: "Platform",
           verified_at: "2026-11-30T02:15:13.352Z",
         },
+      ])
+    }),
+  Layer.empty,
+)
+
+// M3 phase 4: a format-2 backup during the transition. Master-key rows under
+// two master keys, and data-keyed copies under two wrapping keys: mid/one's
+// data key is wrapped by the first, mid/two's by the second, as after the
+// wrapping key changed. Taken once, from its own database.
+const mixed = await (async () => {
+  const { db, backups } = await startMiniflare()
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, Db | MasterKeys | Wrapping | Backups>,
+    keys: MasterKeys["Service"],
+    wrapping: Wrapping["Service"],
+  ) =>
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Db, db),
+            Layer.succeed(Backups, backups as unknown as R2Bucket),
+            Layer.succeed(MasterKeys, keys),
+            Layer.succeed(Wrapping, wrapping),
+          ),
+        ),
+      ),
+    )
+  const [wrapOne, wrapTwo] = await Promise.all(
+    [randomKey(), randomKey()].map(async (k) => ({
+      ...(await Effect.runPromise(importMasterKey(k))),
+      audience: "urn:portona:test",
+    })),
+  )
+  for (const [id, name] of [
+    ["env_mixedone01", "mid/one"],
+    ["env_mixedtwo02", "mid/two"],
+  ]) {
+    await db
+      .prepare("insert into environments (id, name, first_seen_at) values (?, ?, ?)")
+      .bind(id, name, "2026-11-28T00:00:00.000Z")
+      .run()
+  }
+  const write = (bundle: string, environment_id: string, name: string, value: string) =>
+    setSecret({ bundle, name, value, actor: "admin@acme.test", environment_id })
+  await run(write("mid/one", "env_mixedone01", "OLD", "one-old"), { current: oldKey }, wrapOne)
+  const both = { current: newKey, previous: oldKey }
+  await run(write("mid/one", "env_mixedone01", "NEW", "one-new ✓"), both, wrapOne)
+  await run(write("mid/two", "env_mixedtwo02", "TOKEN", "two-v1"), both, wrapTwo)
+  await run(write("mid/two", "env_mixedtwo02", "TOKEN", "two-v2"), both, wrapTwo)
+  for (const [environment_id, bundle] of [
+    ["env_mixedone01", "mid/one"],
+    ["env_mixedtwo02", "mid/two"],
+  ]) {
+    await run(
+      switchDataKeyReads({ bundle, environment_id, actor: "admin@acme.test" }),
+      both,
+      wrapOne,
+    )
+  }
+  const { key } = await run(backupSecrets(), both, wrapOne)
+  return { text: await (await backups.get(key))!.text(), wrapOne, wrapTwo }
+})()
+
+// Every value of an environment, read the way exchanges read once switched:
+// from its data-keyed copy, unwrapped with the given wrapping key, or from the
+// master-key row when it has no copy.
+const readAll = (db: D1Database, bundle: string, id: string, wrapping: Wrapping["Service"]) =>
+  Effect.gen(function* () {
+    const values: Record<string, { value: string; from: "copy" | "row" }> = {}
+    for (const row of yield* loadBundle(bundle, undefined, id)) {
+      if (!row.copy) {
+        values[row.name] = { value: yield* decrypt(row, row), from: "row" }
+        continue
+      }
+      const key = yield* unwrapDataKey(id, row.copy.data_key_version, row.copy.key).pipe(
+        Effect.provideService(Wrapping, wrapping),
+      )
+      const value = yield* decryptWithDataKey(
+        key,
+        { environment_id: id, name: row.name, version: row.version },
+        row.copy,
+      )
+      // The master-key row it copies holds the same value.
+      expect(yield* decrypt(row, row)).toBe(value)
+      values[row.name] = { value, from: "copy" }
+    }
+    return values
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        Layer.succeed(Db, db),
+        Layer.succeed(MasterKeys, { current: newKey, previous: oldKey }),
+      ),
+    ),
+  )
+
+effect(
+  "a mixed backup restores into an empty database, and each copy decrypts under its own wrapping key",
+  () =>
+    Effect.gen(function* () {
+      const { text, wrapOne, wrapTwo } = mixed
+      for (const value of ["one-old", "one-new", "two-v2"]) expect(text).not.toContain(value)
+      expect(JSON.parse(text)).toMatchObject({ wrapping_key_ids: [wrapOne.id, wrapTwo.id].sort() })
+
+      const { batch, stderr } = yield* Effect.promise(() => restoreWithCli(text))
+      // What the restore needs, named before it runs.
+      expect(stderr).toContain(`master key ${[oldKey.id, newKey.id].sort().join(", ")}`)
+      expect(stderr).toContain(
+        `3 data-keyed copies under 2 data keys, wrapped with ${[wrapOne.id, wrapTwo.id].sort().join(", ")}`,
+      )
+      const { db } = mixedTarget
+      yield* runBatch(db, batch)
+
+      expect(yield* readAll(db, "mid/one", "env_mixedone01", wrapOne)).toEqual({
+        NEW: { value: "one-new ✓", from: "copy" },
+        OLD: { value: "one-old", from: "copy" },
+      })
+      expect(yield* readAll(db, "mid/two", "env_mixedtwo02", wrapTwo)).toEqual({
+        TOKEN: { value: "two-v2", from: "copy" },
+      })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "an in-place restore keeps no copy whose data key the database holds differently",
+  () =>
+    Effect.gen(function* () {
+      const { text, wrapOne, wrapTwo } = mixed
+      const { db } = inPlaceTarget
+      // mid/one already has a data key v1 of its own, created by a write.
+      yield* Effect.promise(() =>
+        db
+          .prepare("insert into environments (id, name, first_seen_at) values (?, ?, ?)")
+          .bind("env_mixedone01", "mid/one", "2026-11-28T00:00:00.000Z")
+          .run(),
+      )
+      yield* setSecret({
+        bundle: "mid/one",
+        name: "LOCAL",
+        value: "local",
+        actor: "admin@acme.test",
+        environment_id: "env_mixedone01",
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Db, db),
+            Layer.succeed(MasterKeys, { current: newKey }),
+            Layer.succeed(Wrapping, wrapOne),
+          ),
+        ),
+      )
+      const ownKey = yield* Effect.promise(() =>
+        db
+          .prepare(
+            "select hex(wrapped) as w from data_keys where environment_id = 'env_mixedone01'",
+          )
+          .first(),
+      )
+
+      yield* runBatch(db, (yield* Effect.promise(() => restoreWithCli(text))).batch)
+      // Its own key stays, and the backup's copies under the other key don't
+      // come back: their rows count as not copied, for the next backfill.
+      expect(
+        yield* Effect.promise(() =>
+          db
+            .prepare(
+              "select hex(wrapped) as w from data_keys where environment_id = 'env_mixedone01'",
+            )
+            .first(),
+        ),
+      ).toEqual(ownKey)
+      const copied = (yield* listSecrets().pipe(Effect.provideService(Db, db))).map(
+        (s) => `${s.bundle}/${s.name}:${s.data_keyed}`,
+      )
+      expect(copied).toEqual([
+        "mid/one/LOCAL:true",
+        "mid/one/NEW:false",
+        "mid/one/OLD:false",
+        "mid/two/TOKEN:true",
+      ])
+      // mid/one's switch was kept from before the restore: not switched. Its
+      // values still read, from the master-key rows.
+      expect(yield* readAll(db, "mid/one", "env_mixedone01", wrapOne)).toEqual({
+        LOCAL: { value: "local", from: "row" },
+        NEW: { value: "one-new ✓", from: "row" },
+        OLD: { value: "one-old", from: "row" },
+      })
+      expect(yield* readAll(db, "mid/two", "env_mixedtwo02", wrapTwo)).toEqual({
+        TOKEN: { value: "two-v2", from: "copy" },
+      })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a backup v0.6.3 wrote restores its ledger, retired rows included, and decrypts",
+  () =>
+    Effect.gen(function* () {
+      // Written by v0.6.3's own code: format 1 with the ledger, the last
+      // release before format 2. Its database also held data-keyed copies,
+      // which format 1 left out.
+      const fixture = join(import.meta.dir, "fixtures/backup-v0.6.3.json")
+      const { batch } = yield* Effect.promise(async () =>
+        restoreWithCli(await Bun.file(fixture).text()),
+      )
+      const { db } = frozenV063Target
+      yield* runBatch(db, batch)
+      const keys = {
+        current: yield* importMasterKey(FIXTURE_KEYS.current),
+        previous: yield* importMasterKey(FIXTURE_KEYS.previous),
+      }
+      const values = yield* Effect.gen(function* () {
+        const values: Record<string, string> = {}
+        for (const bundle of ["acme/sync", "acme/deploy"]) {
+          for (const row of yield* loadBundle(bundle)) {
+            values[`${bundle}/${row.name}@${row.version}`] = yield* decrypt(row, row)
+          }
+        }
+        return values
+      }).pipe(Effect.provide(Layer.merge(Layer.succeed(Db, db), Layer.succeed(MasterKeys, keys))))
+      expect(values).toEqual({
+        "acme/deploy/DEPLOY_KEY@1": "deploy-plaintext",
+        "acme/sync/EMDASH_TOKEN@2": "emdash-v2 ✓",
+        "acme/sync/OLD_TOKEN@1": "old-plaintext",
+      })
+      const ledger = yield* Effect.promise(() =>
+        db
+          .prepare("select id, name, retired_at, data_key_reads_at from environments order by id")
+          .all(),
+      )
+      expect(ledger.results).toEqual([
+        { id: "env_fixture0dep", name: "acme/deploy", retired_at: null, data_key_reads_at: null },
+        {
+          id: "env_fixture0old",
+          name: "acme/deploy",
+          retired_at: "2026-12-01T01:00:00.000Z",
+          data_key_reads_at: null,
+        },
+        { id: "env_fixture0syn", name: "acme/sync", retired_at: null, data_key_reads_at: null },
       ])
     }),
   Layer.empty,

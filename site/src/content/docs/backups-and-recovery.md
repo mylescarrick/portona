@@ -3,9 +3,19 @@ title: Backups and recovery
 description: Daily encrypted backups to R2, the maintenance switch, and how to restore.
 ---
 
-A daily cron writes every secrets row, still encrypted, with its details, every federation and the
-[environment ledger](/policies/#environments) to the `BACKUPS` bucket as `backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. It also prunes audit rows and
+A daily cron writes one snapshot of the database, still encrypted, to the `BACKUPS` bucket as
+`backups/YYYY-MM-DD.json`, and deletes backups older than 90 days. It also prunes audit rows and
 expired token records. D1 Time Travel keeps a further 30 days of history.
+
+Since v0.6.4 the snapshot is format 2. It's read in one transaction, and holds:
+
+- the [environment ledger](/policies/#environments), with which environments read data keys;
+- every master-key secret row, with its details;
+- each environment's data keys, still wrapped, and the secrets under them;
+- every federation;
+- the current master key's id, and the ids of the wrapping keys the data keys need.
+
+Backups from earlier releases (format 1) still restore.
 
 :::caution[Keep every master key]
 Keep every master key for as long as a backup may need it. Each row records the id of the key that
@@ -13,10 +23,14 @@ encrypted it (the first 16 hex digits of the key's SHA-256). After rotating, arc
 with its id for at least 90 days.
 :::
 
-Backups don't hold the wrapping key or the per-environment data keys yet. Exchanges fall back to
-the master-key rows, which stay complete, so a restore never needs them. After a restore, a
-data-keyed copy whose master-key row changed is ignored, and the next backfill replaces it. The wrapping key's own copy is its escrow in the deployment repository;
-see [Wrapping key escrow](/wrapping-key-escrow/).
+:::caution[Keep every wrapping key's escrow]
+A backup never holds the wrapping key itself. Its escrow in the deployment repository is its copy;
+see [Wrapping key escrow](/wrapping-key-escrow/). Keep each escrow for as long as a backup names its
+key id.
+:::
+
+Until the M3 cutover the master-key rows stay complete, so a restore works even without a wrapping
+key: an exchange whose data-keyed copy can't be read reads the master-key row instead.
 
 ## Maintenance
 
@@ -34,13 +48,18 @@ off. Remove it and deploy to reopen.
    - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret and
      federation replaces the row of the same environment and name; other rows, and the record of used tokens, are kept. The
      ledger only fills gaps, so its current rows win, and secrets and federations of a name
-     [retired](/policies/#retiring-a-name) since they were written are skipped. The batch runs as
-     one transaction and adds a `restore` audit row.
+     [retired](/policies/#retiring-a-name) since they were written are skipped. Data keys also fill
+     gaps only. A data-keyed copy comes back only beside the data key it was encrypted with, and
+     never for an environment ID the ledger has retired. A copy left out is copied again by the
+     next backfill. The batch runs as one transaction and adds a `restore` audit row.
 
      ```sh
      bunx --no-install portona-restore backups/2026-11-28.json > restore.json
      bunx --no-install cf d1 query <database-id> --batch @restore.json
      ```
+
+     `portona-restore` first prints the backup's format and the master and wrapping key ids its
+     rows need. Check that the Worker has each of them before running the batch.
 
    - **Restore into a fresh database**, to get exactly the backup's rows: create a D1 database,
      apply the migrations, run the same two commands against it, then point `DB` at it.
@@ -55,5 +74,6 @@ off. Remove it and deploy to reopen.
    restore brought back rows under an archived key, set the two keys to match, re-encrypt (see
    [Rotating the master key](/rotating-the-master-key/)), and confirm no rows remain on the older key
    before switching keys again. If the Worker lost its wrapping key, put back the one its escrow
-   names (see [Wrapping key escrow](/wrapping-key-escrow/#recovering-it)), never a new one.
+   names (see [Wrapping key escrow](/wrapping-key-escrow/#recovering-it)), never a new one. Data
+   keys under another wrapping key don't stop exchanges: they read the master-key rows.
 5. **Turn maintenance off** and deploy.

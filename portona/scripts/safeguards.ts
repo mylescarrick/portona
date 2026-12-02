@@ -205,7 +205,29 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     file: "src/backup.ts",
     find: "and retired_at > ?)",
     replace: "and retired_at < ?)",
-    test: ["test/ledger.test.ts", "a restore skips secrets written before their name was retired"],
+    test: [
+      "test/ledger.test.ts",
+      "a restore skips secrets, data keys and copies of a name retired",
+    ],
+  },
+  {
+    id: "restore-retired-id",
+    rule: "A restore never brings back data keys or copies of an environment ID since retired",
+    file: "src/backup.ts",
+    find: "where id = ? and retired_at is not null)",
+    replace: "where id = ? and retired_at is null and 0)",
+    test: [
+      "test/ledger.test.ts",
+      "a restore skips secrets, data keys and copies of a name retired",
+    ],
+  },
+  {
+    id: "restore-copy-key",
+    rule: "A restore brings back a copy only beside the data key it was encrypted with",
+    file: "src/backup.ts",
+    find: "and wrapping_key_id = ? and iv = unhex(?) and wrapped = unhex(?))",
+    replace: "and ? is not null and unhex(?) is not null and unhex(?) is not null)",
+    test: ["test/backup.test.ts", "an in-place restore keeps no copy whose data key"],
   },
   {
     id: "wrapping-key-escrowed",

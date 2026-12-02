@@ -393,6 +393,7 @@ test("the daily cron writes an encrypted backup to R2", async () => {
   const text = await (await (await mf.getR2Bucket("BACKUPS")).get(backups.objects[0].key))!.text()
   expect(text).toContain("EMDASH_TOKEN")
   expect(text).not.toContain("emdash-1")
+  expect(JSON.parse(text)).toMatchObject({ format: "portona-backup/2" })
 })
 
 test("in maintenance, the daily cron writes nothing, so a recovery's backup and ledger stay as they are", async () => {

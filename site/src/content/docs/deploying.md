@@ -71,8 +71,8 @@ that environment's own data key, in the same transaction. The first write create
 The master-key rows stay complete, so a Worker without the key, or an earlier release, works as
 before. **Backfill data keys** on the Keys view copies existing secrets across and moves each
 environment's reads to its data-keyed copies once all of them are copied; see
-[Wrapping key escrow](/wrapping-key-escrow/#where-this-stands). Backups don't include the
-data-keyed copies yet; they hold nothing the master-key rows don't.
+[Wrapping key escrow](/wrapping-key-escrow/#where-this-stands). Backups hold the data keys and
+copies too; see [Backups and recovery](/backups-and-recovery/).
 
 ## Releases
 
