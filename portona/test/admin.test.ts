@@ -458,6 +458,28 @@ describe("admin API", () => {
     expect(JSON.parse(read.text)).toMatchObject({ maintenance: true })
   })
 
+  test("verify needs the wrapping key, answers in maintenance, and shows digests, never values", async () => {
+    const path = "/admin/api/verify"
+    expect(await call({ path })).toEqual({ status: 409, text: '{"error":"no_wrapping_key"}' })
+    const wrapped = {
+      ...env,
+      PORTONA_MAINTENANCE: "on",
+      PORTONA_WRAPPING_KEY: btoa(
+        String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))),
+      ),
+    } as unknown as Env
+    const { status, text } = await call({ path, env: wrapped })
+    expect(status).toBe(200)
+    expect(text).not.toContain("emdash-1")
+    const { rows } = JSON.parse(text) as {
+      rows: Array<{ bundle: string; name: string; row: string }>
+    }
+    expect(rows.find((r) => r.name === "EMDASH_TOKEN")).toMatchObject({
+      bundle: "acme/sync",
+      row: "ok",
+    })
+  })
+
   test("the backfill runs only with the wrapping key, and quarantines bundles without an ID", async () => {
     const path = "/admin/api/backfill"
     expect(await call({ path, body: {} })).toEqual({

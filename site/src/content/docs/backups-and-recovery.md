@@ -76,4 +76,22 @@ off. Remove it and deploy to reopen.
    before switching keys again. If the Worker lost its wrapping key, put back the one its escrow
    names (see [Wrapping key escrow](/wrapping-key-escrow/#recovering-it)), never a new one. Data
    keys under another wrapping key don't stop exchanges: they read the master-key rows.
-5. **Turn maintenance off** and deploy.
+5. **Check every row** (see below), and compare it with a check saved before the recovery, if
+   you have one.
+6. **Turn maintenance off** and deploy.
+
+## Checking every row
+
+With the wrapping key set, `/admin/api/verify` checks every secret row by row. Open it in your
+browser while signed in to the admin page; it answers in maintenance too, since it changes nothing.
+Inside the Worker it decrypts each master-key row and its data-keyed copy, and for each row reports:
+
+- `row`: `ok`, or `undecryptable` if the Worker's master keys can't decrypt it;
+- `copy`: `ok`, `none`, `stale` (a copy of an earlier write, which the next backfill replaces),
+  `undecryptable`, or `differs` (it decrypts to another value than its row);
+- `digest`: an HMAC of the environment, name and value, under a key derived from the wrapping key.
+
+It never shows values. The same value gives the same digest on any Worker with the same wrapping
+key, whatever its master key, so save the JSON before a recovery, or a master key rotation, and
+compare the digests row by row afterwards. `summary` counts each outcome, and `orphanCopies` counts
+copies with no row of a live environment to belong to.

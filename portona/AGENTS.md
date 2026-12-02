@@ -97,6 +97,12 @@ other row, never adopting it. Once all of an environment's rows have a current c
 `legacy_iv` match the `secrets` row (`loadBundle`). Exchanges load the wrapping key only to read
 copies: if it fails to load, or a copy fails to decrypt, they read the `secrets` row instead.
 
+`GET /admin/api/verify` (`src/verify.ts`) decrypts every `secrets` row and its copy inside the
+Worker and reports, per row, whether each decrypts and whether they agree, with an HMAC digest
+under a key derived from the wrapping key in place of the value. Digests don't depend on the master
+key, so restore drills compare them across a rotation, a restore or a Time Travel rollback. Never
+replace the HMAC with a plain hash: values can be short enough to guess.
+
 ## Migrations
 
 Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps

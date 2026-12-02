@@ -1,0 +1,22 @@
+---
+version: v0.6.5
+date: 2026-12-02T20:00:00Z
+title: Check every row, by digest
+summary: A read-only admin check decrypts every secret and its data-keyed copy inside the Worker and reports each by a keyed digest, so a restore can be compared with live row by row without anyone seeing a value.
+---
+
+## Upgrading
+
+No migration. Deploy as usual.
+
+## Checking every row
+
+With the wrapping key set, `GET /admin/api/verify` decrypts every master-key row and its data-keyed
+copy inside the Worker. For each secret it reports whether each one decrypts, whether the copy is
+current and holds the same value, and a digest in place of the value: an HMAC under a key derived
+from the wrapping key.
+
+The digest doesn't depend on the master key, so it stays the same across a master key rotation, a
+restore or a Time Travel rollback. Save the JSON before a recovery and compare it row by row
+afterwards. It changes nothing, so it also answers in maintenance. See
+[Checking every row](/backups-and-recovery/#checking-every-row).

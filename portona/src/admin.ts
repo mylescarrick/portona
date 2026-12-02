@@ -18,6 +18,7 @@ import {
   listDataKeyReads,
 } from "./store"
 import { backfill } from "./backfill"
+import { importVerifyKey, verifySecrets } from "./verify"
 
 // Every path that is not public (see src/server.ts), which includes /admin.
 // Cloudflare Access guards /admin, and this handler verifies Access's token
@@ -229,6 +230,20 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
         return yield* new HttpError({ status: 409, error: "no_wrapping_key" })
       }
       return json(200, yield* backfill(admin).pipe(Effect.provideService(Wrapping, wrapping.value)))
+    }
+    // Read-only, so it also answers in maintenance, mid-recovery. Digests,
+    // never values (src/verify.ts).
+    case "GET /admin/api/verify": {
+      const wrapping = yield* Effect.serviceOption(Wrapping)
+      if (Option.isNone(wrapping) || !env.PORTONA_WRAPPING_KEY) {
+        return yield* new HttpError({ status: 409, error: "no_wrapping_key" })
+      }
+      const key = yield* importVerifyKey(env.PORTONA_WRAPPING_KEY)
+      return json(200, {
+        keyId: (yield* MasterKeys).current.id,
+        wrappingKeyId: wrapping.value.id,
+        ...(yield* verifySecrets(key).pipe(Effect.provideService(Wrapping, wrapping.value))),
+      })
     }
     case "POST /admin/api/reencrypt":
       return json(200, yield* reencryptSecrets(admin))

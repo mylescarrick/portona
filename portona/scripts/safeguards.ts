@@ -230,6 +230,24 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/backup.test.ts", "an in-place restore keeps no copy whose data key"],
   },
   {
+    id: "verify-keyed",
+    rule: "A verify digest can't be computed without the wrapping key, so it never stands in for a value",
+    file: "src/verify.ts",
+    find: `crypto.subtle.sign(
+      "HMAC",
+      key,`,
+    replace: 'crypto.subtle.digest("SHA-256",',
+    test: ["test/verify.test.ts", "verify reports each row and its copy by a keyed digest"],
+  },
+  {
+    id: "verify-copy-agrees",
+    rule: "Verify reports a copy that decrypts to another value than its row as differing",
+    file: "src/verify.ts",
+    find: "value.value !== copyValue",
+    replace: "false",
+    test: ["test/verify.test.ts", "verify reports each row and its copy by a keyed digest"],
+  },
+  {
     id: "wrapping-key-escrowed",
     rule: "A wrapping key reaches the Worker only once every recipient can open its escrow",
     file: "bin/portona-keys.ts",
