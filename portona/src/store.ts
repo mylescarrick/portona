@@ -9,6 +9,7 @@ import {
   Wrapping,
   type Encrypted,
   type SecretRef,
+  type WrappedKey,
 } from "./crypto"
 import { Refused } from "./refusal"
 
@@ -17,7 +18,14 @@ export class Db extends Context.Service<Db, D1Database>()("portona/Db") {}
 export type AuditEntry = {
   readonly actor: string
   readonly action:
-    "exchange" | "set" | "delete" | "reencrypt" | "details" | "federation_set" | "federation_delete"
+    | "exchange"
+    | "set"
+    | "delete"
+    | "reencrypt"
+    | "details"
+    | "federation_set"
+    | "federation_delete"
+    | "backfill"
   // The environment's name.
   readonly bundle: string
   readonly names: ReadonlyArray<string>
@@ -115,23 +123,79 @@ const toSecretRow = <R extends StoredRow>(row: R) => ({
   ciphertext: new Uint8Array(row.ciphertext),
 })
 
+// A row's data-keyed copy, with the wrapped data key that decrypts it.
+export type DataKeyedCopy = {
+  readonly environment_id: string
+  readonly data_key_version: number
+  readonly iv: Uint8Array<ArrayBuffer>
+  readonly ciphertext: Uint8Array<ArrayBuffer>
+  readonly key: WrappedKey
+}
+
+type CopyColumns = {
+  copy_version: number | null
+  copy_iv: BlobColumn | null
+  copy_ciphertext: BlobColumn | null
+  wrapping_key_id: string | null
+  key_iv: BlobColumn | null
+  wrapped: BlobColumn | null
+}
+
 // An environment's rows, still encrypted: those named, or all of them. At
 // most 64 names, within D1's limit on bound parameters.
+//
+// Given the environment's ID, each row also carries its data-keyed copy, but
+// only once the backfill has switched the environment's reads, while the
+// ledger holds the ID live under this name, and while the copy is of this
+// very row: the same version and the IV of the row it was written beside. A
+// copy left stale, by a release that writes `secrets` alone or by a restore,
+// is never returned. One query, so a row and its copy are read together.
 export const loadBundle = Effect.fnUntraced(function* (
   bundle: string,
   names?: ReadonlyArray<string>,
+  environmentId?: string,
 ) {
   const db = yield* Db
-  const only = names ? ` and name in (${names.map(() => "?").join(", ")})` : ""
+  const only = names ? ` and s.name in (${names.map(() => "?").join(", ")})` : ""
+  const copies = environmentId
+    ? `, v.data_key_version as copy_version, v.iv as copy_iv, v.ciphertext as copy_ciphertext,
+         k.wrapping_key_id, k.iv as key_iv, k.wrapped
+       from secrets s
+       left join environments e on e.id = ? and e.name = s.bundle and e.retired_at is null
+         and e.data_key_reads_at is not null
+       left join secrets_v2 v on v.environment_id = e.id and v.name = s.name
+         and v.version = s.version and v.legacy_iv = s.iv
+       left join data_keys k on k.environment_id = v.environment_id
+         and k.version = v.data_key_version and k.state != 'retired'`
+    : " from secrets s"
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select bundle, name, version, key_id, iv, ciphertext from secrets where bundle = ?${only} order by name`,
+        `select s.bundle, s.name, s.version, s.key_id, s.iv, s.ciphertext${copies}
+         where s.bundle = ?${only} order by s.name`,
       )
-      .bind(bundle, ...(names ?? []))
-      .all<StoredRow>(),
+      .bind(...(environmentId ? [environmentId] : []), bundle, ...(names ?? []))
+      .all<StoredRow & Partial<CopyColumns>>(),
   )
-  return results.map((row): SecretRow => toSecretRow(row))
+  return results.map(
+    ({ copy_version, copy_iv, copy_ciphertext, wrapping_key_id, key_iv, wrapped, ...row }) => ({
+      ...toSecretRow(row),
+      copy:
+        environmentId && copy_version != null && wrapping_key_id && key_iv && wrapped
+          ? ({
+              environment_id: environmentId,
+              data_key_version: copy_version,
+              iv: new Uint8Array(copy_iv!),
+              ciphertext: new Uint8Array(copy_ciphertext!),
+              key: {
+                wrapping_key_id,
+                iv: new Uint8Array(key_iv),
+                wrapped: new Uint8Array(wrapped),
+              },
+            } satisfies DataKeyedCopy)
+          : undefined,
+    }),
+  )
 })
 
 // Every stored row, still encrypted, for backups.
@@ -164,7 +228,16 @@ export type SecretInfo = {
   readonly key_id: string
   readonly updated_at: string
   readonly updated_by: string
+  // Whether it has a current data-keyed copy, under the ID the ledger holds
+  // live for its environment.
+  readonly data_keyed: boolean
 } & SecretDetails
+
+// A `secrets` row (as `s`) has a current data-keyed copy.
+const HAS_COPY = `exists (select 1 from environments e
+    join secrets_v2 v on v.environment_id = e.id and v.name = s.name
+      and v.version = s.version and v.legacy_iv = s.iv
+    where e.name = s.bundle and e.retired_at is null)`
 
 // What the admin pages show about stored secrets: never their values.
 export const listSecrets = Effect.fnUntraced(function* () {
@@ -172,12 +245,13 @@ export const listSecrets = Effect.fnUntraced(function* () {
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select bundle, name, version, key_id, updated_at, updated_by, owner, expires_at, notes
-         from secrets order by bundle, name`,
+        `select bundle, name, version, key_id, updated_at, updated_by, owner, expires_at, notes,
+                ${HAS_COPY} as data_keyed
+         from secrets s order by bundle, name`,
       )
-      .all<SecretInfo>(),
+      .all<Omit<SecretInfo, "data_keyed"> & { data_keyed: number }>(),
   )
-  return results
+  return results.map((row): SecretInfo => ({ ...row, data_keyed: row.data_keyed === 1 }))
 })
 
 export type AuditRow = {
@@ -217,7 +291,7 @@ export const listAudit = Effect.fnUntraced(function* (before: number | undefined
 // it has none. The environment must be live in the ledger under this name,
 // so a data-keyed copy can never be written for an ID the ledger hasn't
 // pinned to the name.
-const activeDataKey = Effect.fnUntraced(function* (environmentId: string, bundle: string) {
+export const activeDataKey = Effect.fnUntraced(function* (environmentId: string, bundle: string) {
   const db = yield* Db
   const select = () =>
     db
@@ -390,6 +464,138 @@ export const setSecret = Effect.fnUntraced(function* (input: {
     if (write.meta.changes === 1) return { version }
   }
   return yield* new WriteConflict({ bundle: input.bundle, name: input.name })
+})
+
+// M3 phase 3: copies one `secrets` row, read with its version and IV, to
+// secrets_v2 under the environment's data key. The copy applies only if the
+// row still has that version and IV, the same compare-and-swap as
+// re-encryption, so a write that lands in the meantime is never overwritten
+// with the value read before it. It replaces a stale copy. Returns whether it
+// applied; only a copy that applied is audited.
+export const copyToDataKey = Effect.fnUntraced(function* (input: {
+  readonly bundle: string
+  readonly name: string
+  readonly version: number
+  readonly iv: Uint8Array<ArrayBuffer>
+  readonly value: string
+  readonly environment_id: string
+  readonly actor: string
+}) {
+  const db = yield* Db
+  const dataKey = yield* activeDataKey(input.environment_id, input.bundle)
+  const encrypted = yield* encryptWithDataKey(
+    dataKey.key,
+    { environment_id: input.environment_id, name: input.name, version: input.version },
+    input.value,
+  )
+  const at = yield* now
+  const [write] = yield* Effect.promise(() =>
+    db.batch([
+      db
+        .prepare(
+          `insert into secrets_v2 (environment_id, name, version, data_key_version, iv, ciphertext,
+             legacy_iv, owner, expires_at, notes, updated_at, updated_by)
+           select ?, s.name, s.version, ?, ?, ?, s.iv, s.owner, s.expires_at, s.notes,
+             s.updated_at, s.updated_by
+           from secrets s where s.bundle = ? and s.name = ? and s.version = ? and s.iv = ?
+           on conflict (environment_id, name) do update set
+             version = excluded.version, data_key_version = excluded.data_key_version,
+             iv = excluded.iv, ciphertext = excluded.ciphertext, legacy_iv = excluded.legacy_iv,
+             owner = excluded.owner, expires_at = excluded.expires_at, notes = excluded.notes,
+             updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+        )
+        .bind(
+          input.environment_id,
+          dataKey.version,
+          encrypted.iv,
+          encrypted.ciphertext,
+          input.bundle,
+          input.name,
+          input.version,
+          input.iv,
+        ),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "backfill",
+          bundle: input.bundle,
+          names: [input.name],
+          outcome: "ok",
+        },
+        { onlyIfChanged: true },
+      ),
+    ]),
+  )
+  return write.meta.changes === 1
+})
+
+// Legacy rows with no current data-keyed copy: those of one environment, or
+// of every environment. Still encrypted.
+export const loadUncopied = Effect.fnUntraced(function* (bundle?: string) {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select bundle, name, version, key_id, iv, ciphertext from secrets s
+         where not ${HAS_COPY}${bundle === undefined ? "" : " and s.bundle = ?"}
+         order by bundle, name`,
+      )
+      .bind(...(bundle === undefined ? [] : [bundle]))
+      .all<StoredRow>(),
+  )
+  return results.map((row): SecretRow => toSecretRow(row))
+})
+
+// Switches an environment's reads to its data-keyed copies, if the ledger
+// holds its ID live under this name and every one of its `secrets` rows has a
+// current copy, checked in the same statement. Returns whether it switched
+// now; an environment already switched stays so, and is audited once.
+export const switchDataKeyReads = Effect.fnUntraced(function* (input: {
+  readonly bundle: string
+  readonly environment_id: string
+  readonly actor: string
+}) {
+  const db = yield* Db
+  const at = yield* now
+  const [result] = yield* Effect.promise(() =>
+    db.batch([
+      db
+        .prepare(
+          `update environments set data_key_reads_at = ?
+           where id = ? and name = ? and retired_at is null and data_key_reads_at is null
+             and not exists (select 1 from secrets s where s.bundle = ? and not ${HAS_COPY})`,
+        )
+        .bind(at, input.environment_id, input.bundle, input.bundle),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "backfill",
+          bundle: input.bundle,
+          names: [],
+          outcome: "ok:reads_switched",
+        },
+        { onlyIfChanged: true },
+      ),
+    ]),
+  )
+  return result.meta.changes === 1
+})
+
+// The live environments whose reads come from data-keyed copies.
+export const listDataKeyReads = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select name from environments where retired_at is null and data_key_reads_at is not null",
+      )
+      .all<{ name: string }>(),
+  )
+  return results.map((row) => row.name)
 })
 
 // Returns whether there was a secret to delete; only a deletion is audited.

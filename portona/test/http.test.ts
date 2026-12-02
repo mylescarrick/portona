@@ -262,6 +262,18 @@ describe("POST /v1/exchange", () => {
     })
   })
 
+  test("a wrapping key that fails to load doesn't stop exchanges", async () => {
+    // A master key is refused as the wrapping key.
+    const broken = { ...env, PORTONA_WRAPPING_KEY: masterKey } as unknown as Env
+    let response: Awaited<ReturnType<typeof post>> | undefined
+    const logs = await capturingLogs(async () => {
+      response = await post({ token: await mint(), env: broken })
+    })
+    expect(response?.status).toBe(200)
+    expect(response?.body).toContain("emdash-1")
+    expect(logs).toContain("wrapping key unavailable")
+  })
+
   test("invalid access configuration fails every exchange closed, without detail", async () => {
     const access = (environments: unknown, grants: unknown = {}) => ({ environments, grants })
     for (const broken of [

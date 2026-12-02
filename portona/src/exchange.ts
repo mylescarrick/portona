@@ -1,9 +1,9 @@
 import { Clock, Effect } from "effect"
-import { decrypt, type DecryptFailed } from "./crypto"
+import { decrypt, decryptWithDataKey, unwrapDataKey, Wrapping, type DecryptFailed } from "./crypto"
 import { recordEnvironment } from "./ledger"
 import { Access, allowedBy, environmentFor } from "./policies"
 import { isUnsigned, outcomeOf, Refused, type JwksUnavailable } from "./refusal"
-import { claimJti, loadBundle, writeAudit } from "./store"
+import { claimJti, loadBundle, writeAudit, type DataKeyedCopy, type SecretRow } from "./store"
 import { CLOCK_SKEW_SECONDS, replayKey, verifyToken, type Claims } from "./token"
 
 type ExchangeInput = {
@@ -102,14 +102,54 @@ const grant = Effect.fnUntraced(function* (input: ExchangeInput, claims: Claims)
   }
 
   // Every name asked for must exist before anything is decrypted.
-  const rows = yield* loadBundle(input.environment, input.names)
+  const rows = yield* loadBundle(input.environment, input.names, environment.id ?? undefined)
   const missing = input.names?.find((name) => !rows.some((row) => row.name === name))
   if (missing) return yield* new Refused({ reason: "name_missing", detail: missing })
 
   const secrets: Record<string, string> = {}
+  const read = dataKeyedReader()
   for (const row of rows) {
-    secrets[row.name] = yield* decrypt(row, row)
+    secrets[row.name] = yield* read(row)
   }
   yield* audit(input, claims, "ok", Object.keys(secrets), grantIds)
   return { secrets, expiresAt: new Date(claims.exp * 1000).toISOString() } satisfies ExchangeResult
 })
+
+// M3 phase 3: once an environment's reads have switched, a value comes from
+// its data-keyed copy, which loadBundle returns only while it is a copy of the
+// legacy row being read. Without the wrapping key, or if the copy or its data
+// key fails to decrypt, the legacy row is read instead: until the cutover it
+// is complete and current, so a problem with the copies can't stop exchanges.
+const dataKeyedReader = () => {
+  const keys = new Map<number, CryptoKey>()
+  const fromCopy = (row: SecretRow, copy: DataKeyedCopy, wrapping: Wrapping["Service"]) =>
+    Effect.gen(function* () {
+      let key = keys.get(copy.data_key_version)
+      if (!key) {
+        key = yield* unwrapDataKey(copy.environment_id, copy.data_key_version, copy.key).pipe(
+          Effect.provideService(Wrapping, wrapping),
+        )
+        keys.set(copy.data_key_version, key)
+      }
+      return yield* decryptWithDataKey(
+        key,
+        { environment_id: copy.environment_id, name: row.name, version: row.version },
+        copy,
+      )
+    })
+  return (row: SecretRow & { readonly copy?: DataKeyedCopy | undefined }) =>
+    Effect.gen(function* () {
+      const wrapping = yield* Effect.serviceOption(Wrapping)
+      if (!row.copy || wrapping._tag === "None") return yield* decrypt(row, row)
+      return yield* fromCopy(row, row.copy, wrapping.value).pipe(
+        Effect.catchCause(() =>
+          Effect.andThen(
+            Effect.sync(() =>
+              console.error("data-keyed read failed; read the legacy row", row.bundle, row.name),
+            ),
+            decrypt(row, row),
+          ),
+        ),
+      )
+    })
+}

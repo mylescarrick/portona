@@ -85,8 +85,7 @@ export const masterKeysFor = (env: PortonaEnv) =>
     }),
   )
 
-// The wrapping key, for admin writes only: exchanges still read rows under
-// the master key, so a wrapping key problem can't stop them.
+// The wrapping key, for admin writes and the backfill.
 export const wrappingFor = (env: PortonaEnv) =>
   env.PORTONA_WRAPPING_KEY
     ? Layer.effect(
@@ -99,6 +98,14 @@ export const wrappingFor = (env: PortonaEnv) =>
         }),
       )
     : Layer.empty
+
+// For exchanges, the wrapping key if it loads, or none: they then read legacy
+// rows, so a wrapping key problem can't stop them.
+const optionalWrapping = (env: PortonaEnv) =>
+  Layer.catchCause(wrappingFor(env), (cause) => {
+    console.error("wrapping key unavailable; exchanges read legacy rows", Cause.pretty(cause))
+    return Layer.empty
+  })
 
 export const servicesFor = (env: PortonaEnv) =>
   Layer.mergeAll(
@@ -144,7 +151,11 @@ export const handleExchange = (
       environment: (environment ?? bundle)!,
       names: names && [...new Set(names)],
       audience: env.BROKER_AUDIENCE,
-    }).pipe(Effect.provide(Layer.merge(servicesFor(env), jwks)))
+    }).pipe(
+      Effect.provide(
+        Layer.merge(optionalWrapping(env).pipe(Layer.provideMerge(servicesFor(env))), jwks),
+      ),
+    )
     return json(200, result)
   }).pipe(
     Effect.catchTags({

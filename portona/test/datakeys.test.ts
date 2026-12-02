@@ -8,9 +8,13 @@ import {
   unwrapDataKey,
   Wrapping,
 } from "../src/crypto"
+import { backfill } from "../src/backfill"
+import { exchange } from "../src/exchange"
 import { retireBatch } from "../src/ledger"
+import { Access, loadAccess } from "../src/policies"
 import { Db, deleteSecret, loadBundle, reencryptSecrets, setDetails, setSecret } from "../src/store"
-import { effect } from "./effect"
+import { effect, TEST_START } from "./effect"
+import { AUDIENCE, sign, TestJwks, TEST_POLICIES, validClaims } from "./issuer"
 import { startMiniflare } from "./miniflare"
 
 // M3 phase 2: with a wrapping key bound, every admin write to an environment
@@ -292,5 +296,197 @@ describe("data keys, written alongside", () => {
         expect(yield* dataKeys("env_retiredk01")).toEqual([])
       }),
     withWrapping,
+  )
+})
+
+// M3 phase 3: the backfill copies legacy rows of ledger environments to
+// secrets_v2, and once an environment is fully copied, exchanges read the
+// copies. Each test has its own environments and its own configuration, since
+// a backfill pass covers every configured environment.
+describe("the backfill", () => {
+  const amp = TEST_POLICIES["acme/sync"]
+  // A configuration of the given environments, each with an Amp grant, plus
+  // any PORTONA_POLICIES bundles.
+  const configured = (environments: Record<string, string>, policies: Array<string> = []) =>
+    Layer.effect(
+      Access,
+      loadAccess(Object.fromEntries(policies.map((bundle) => [bundle, amp])), {
+        environments: Object.fromEntries(
+          Object.entries(environments).map(([name, id]) => [name, { id }]),
+        ),
+        grants: Object.fromEntries(
+          Object.keys(environments).map((name) => [
+            name.replace("/", "-"),
+            { environment: name, principal: amp, permission: "fetch", note: "test" },
+          ]),
+        ),
+      }),
+    )
+  const fill = (limit?: number) => backfill("ops", limit)
+  // As a release before 0.6, or one without the wrapping key, writes.
+  const legacyWrite = (bundle: string, name: string, value: string) =>
+    setSecret({ bundle, name, value, actor: "old" }).pipe(Effect.provide(base))
+  const fetch = (environment: string, names?: Array<string>) =>
+    Effect.gen(function* () {
+      const token = yield* Effect.promise(() => sign(validClaims(TEST_START)))
+      const { secrets } = yield* exchange({ token, environment, names, audience: AUDIENCE })
+      return secrets
+    }).pipe(Effect.provide(TestJwks))
+  // Overwrites a stored ciphertext, keeping its row's version and IV.
+  const corrupt = (table: "secrets" | "secrets_v2", where: string, ...params: Array<string>) =>
+    Effect.promise(() =>
+      db
+        .prepare(`update ${table} set ciphertext = randomblob(length(ciphertext)) where ${where}`)
+        .bind(...params)
+        .run(),
+    )
+
+  effect(
+    "copies an environment a pass at a time, keeps writes made between passes, then switches its reads",
+    () =>
+      Effect.gen(function* () {
+        for (const name of ["A", "B", "C"]) yield* legacyWrite("fill/app", name, `${name}-1`)
+
+        const first = yield* fill(2)
+        expect(first).toMatchObject({ copied: 2, remaining: 1, refused: [], switched: [] })
+        // Between passes, a dual write to a copied row and a legacy-only write
+        // to the other copied one.
+        yield* setSecret({
+          bundle: "fill/app",
+          name: "A",
+          value: "A-2",
+          actor: "a",
+          environment_id: "env_fillapp0001",
+        })
+        yield* legacyWrite("fill/app", "B", "B-2")
+
+        const second = yield* fill(2)
+        expect(second).toMatchObject({ copied: 2, remaining: 0, switched: ["fill/app"] })
+        const again = yield* fill(2)
+        expect(again).toMatchObject({ copied: 0, remaining: 0, switched: [] })
+
+        // One copy per name, each of the current value and version.
+        expect((yield* v2Rows("env_fillapp0001")).map((r) => [r.name, r.version])).toEqual([
+          ["A", 2],
+          ["B", 2],
+          ["C", 1],
+        ])
+        for (const [name, value] of [
+          ["A", "A-2"],
+          ["B", "B-2"],
+          ["C", "C-1"],
+        ]) {
+          expect(yield* readV2("env_fillapp0001", name)).toBe(value)
+        }
+        expect(yield* fetch("fill/app")).toEqual({ A: "A-2", B: "B-2", C: "C-1" })
+      }),
+    Layer.merge(withWrapping, configured({ "fill/app": "env_fillapp0001" })),
+  )
+
+  effect(
+    "never overwrites a write that lands while it copies with the value it read before",
+    () =>
+      Effect.gen(function* () {
+        yield* legacyWrite("fill/race", "T", "old")
+        // A dual write lands after the backfill read the row and before its
+        // copy commits.
+        let raced = false
+        const racing = new Proxy(db, {
+          get: (target, prop) =>
+            prop === "batch"
+              ? async (statements: Array<D1PreparedStatement>) => {
+                  if (!raced) {
+                    raced = true
+                    await Effect.runPromise(
+                      setSecret({
+                        bundle: "fill/race",
+                        name: "T",
+                        value: "new",
+                        actor: "a",
+                        environment_id: "env_fillrace001",
+                      }).pipe(Effect.provide(withWrapping)),
+                    )
+                  }
+                  return target.batch(statements)
+                }
+              : (Reflect.get(target, prop) as unknown),
+        })
+        const result = yield* fill().pipe(Effect.provideService(Db, racing))
+        expect(raced).toBe(true)
+        expect(result).toMatchObject({ copied: 0, remaining: 0, switched: ["fill/race"] })
+        expect(yield* readV2("env_fillrace001", "T")).toBe("new")
+        expect(yield* fetch("fill/race")).toEqual({ T: "new" })
+      }),
+    Layer.merge(withWrapping, configured({ "fill/race": "env_fillrace001" })),
+  )
+
+  effect(
+    "quarantines rows outside the ledger and refuses a mismatched environment, copying neither",
+    () =>
+      Effect.gen(function* () {
+        yield* legacyWrite("fill/policy", "P", "p")
+        yield* legacyWrite("fill/orphan", "O", "o")
+        // The ledger holds fill/moved under another ID than the configuration.
+        yield* live("env_fillmoved01", "fill/moved")
+        yield* legacyWrite("fill/moved", "M", "m")
+
+        const result = yield* fill().pipe(
+          Effect.provide(configured({ "fill/moved": "env_fillmoved02" }, ["fill/policy"])),
+        )
+        expect(result.copied).toBe(0)
+        expect(result.refused).toEqual([
+          { bundle: "fill/moved", name: "M", reason: "environment_mismatch" },
+        ])
+        expect(result.quarantined.filter((q) => q.bundle.startsWith("fill/"))).toEqual([
+          { bundle: "fill/orphan", secrets: 1 },
+          { bundle: "fill/policy", secrets: 1 },
+        ])
+        expect(result.switched).toEqual([])
+        for (const id of ["env_fillmoved01", "env_fillmoved02"]) {
+          expect(yield* dataKeys(id)).toEqual([])
+          expect(yield* v2Rows(id)).toEqual([])
+        }
+
+        // Moving the bundle to PORTONA_ACCESS, with an ID, is what adopts it.
+        const moved = yield* fill().pipe(
+          Effect.provide(configured({ "fill/policy": "env_fillpolicy1" })),
+        )
+        expect(moved).toMatchObject({ copied: 1, switched: ["fill/policy"] })
+        expect(yield* readV2("env_fillpolicy1", "P")).toBe("p")
+      }),
+    withWrapping,
+  )
+
+  effect(
+    "after the switch, a value comes from its copy only while the copy is of the legacy row",
+    () =>
+      Effect.gen(function* () {
+        for (const name of ["A", "B", "C"]) yield* legacyWrite("fill/read", name, `${name}-1`)
+        const wrapped = Effect.provideService(Wrapping, wrapping)
+        expect((yield* wrapped(fill())).switched).toEqual(["fill/read"])
+
+        // A legacy ciphertext that no longer decrypts: the copy is what's read.
+        yield* corrupt("secrets", "bundle = ? and name = ?", "fill/read", "A")
+        // An earlier release deletes and recreates B, writing `secrets` alone:
+        // B's copy is of the same version but stale, so the legacy row is read.
+        yield* deleteSecret({ bundle: "fill/read", name: "B", actor: "old" })
+        yield* legacyWrite("fill/read", "B", "B-2")
+        // A copy that fails to decrypt: the legacy row is read.
+        yield* corrupt("secrets_v2", "environment_id = ? and name = ?", "env_fillread001", "C")
+
+        expect(yield* wrapped(fetch("fill/read"))).toEqual({ A: "A-1", B: "B-2", C: "C-1" })
+        // Without the wrapping key, every value is the legacy row's, and A's
+        // no longer decrypts.
+        expect(yield* Effect.flip(fetch("fill/read", ["A"]))).toMatchObject({
+          _tag: "DecryptFailed",
+          name: "A",
+        })
+      }).pipe(
+        // Re-encryption reads every row, so leave none that can't decrypt.
+        Effect.ensuring(
+          Effect.promise(() => db.prepare("delete from secrets where bundle = 'fill/read'").run()),
+        ),
+      ),
+    Layer.merge(base, configured({ "fill/read": "env_fillread001" })),
   )
 })

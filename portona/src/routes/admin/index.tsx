@@ -87,6 +87,8 @@ type Bundle = {
   // Set when the environment's ID and name disagree with the ledger, which
   // then refuses its exchanges and changes.
   ledger?: Conflict | "unrecorded" | null
+  // Whether exchanges read its data-keyed copies (M3 phase 3).
+  dataKeyReads: boolean
   grants: Array<Grant>
   secrets: Array<SecretInfo>
   federations: Array<Federation>
@@ -360,6 +362,7 @@ function Admin() {
                   () => call<{ reencrypted: number; remaining: number }>("reencrypt", {}),
                 )
               }
+              onBackfill={() => act(backfillNotice, () => call<BackfillResult>("backfill", {}))}
             />
           )}
         </main>
@@ -1023,7 +1026,39 @@ function AuditView({ audit, onOlder }: { audit: Array<AuditRow>; onOlder: () => 
   )
 }
 
-function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Promise<void> }) {
+type BackfillResult = {
+  copied: number
+  remaining: number
+  refused: Array<{ bundle: string; name: string; reason: string }>
+  quarantined: Array<{ bundle: string; secrets: number }>
+  switched: Array<string>
+}
+
+const backfillNotice = (r: BackfillResult) =>
+  [
+    `Copied ${r.copied}`,
+    r.remaining > 0 ? `${r.remaining} left: run it again` : "",
+    r.switched.length > 0 ? `reads switched for ${r.switched.join(", ")}` : "",
+    r.refused.length > 0 ? `${r.refused.length} refused` : "",
+    r.quarantined.length > 0
+      ? `quarantined, not in the ledger: ${r.quarantined.map((q) => q.bundle).join(", ")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("; ") + "."
+
+function KeysView({
+  data,
+  onReencrypt,
+  onBackfill,
+}: {
+  data: Bundles
+  onReencrypt: () => Promise<void>
+  onBackfill: () => Promise<void>
+}) {
+  const all = data.bundles.flatMap((b) => b.secrets)
+  const copied = all.filter((s) => s.data_keyed).length
+  const reading = data.bundles.filter((b) => b.dataKeyReads).map((b) => b.bundle)
   const counts = new Map<string, number>()
   for (const s of data.bundles.flatMap((b) => b.secrets)) {
     counts.set(s.key_id, (counts.get(s.key_id) ?? 0) + 1)
@@ -1104,14 +1139,29 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">Wrapping key</span>
               {data.wrappingKeyId ? (
-                <StatusPill tone="info">Set, not used yet</StatusPill>
+                <StatusPill tone={copied > 0 ? "success" : "info"}>
+                  {copied > 0 ? "In use" : "Set, not used yet"}
+                </StatusPill>
               ) : (
                 <StatusPill tone="warning">Not set</StatusPill>
               )}
             </div>
             <div className="text-muted-foreground">
               {data.wrappingKeyId ? (
-                <span className="font-mono">{data.wrappingKeyId}</span>
+                <>
+                  <span className="font-mono">{data.wrappingKeyId}</span>
+                  <span>
+                    {" "}
+                    · <span className="tabular-nums">{copied}</span> of{" "}
+                    <span className="tabular-nums">{all.length}</span> secrets under data keys
+                  </span>
+                  {reading.length > 0 && (
+                    <div>
+                      Exchanges read data keys for{" "}
+                      <span className="font-mono">{reading.join(", ")}</span>
+                    </div>
+                  )}
+                </>
               ) : (
                 <>
                   Set it with <span className="font-mono">portona-keys init</span>, which escrows it
@@ -1120,13 +1170,26 @@ function KeysView({ data, onReencrypt }: { data: Bundles; onReencrypt: () => Pro
               )}
             </div>
           </div>
+          {data.wrappingKeyId && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              disabled={copied === all.length}
+              onClick={() => void onBackfill()}
+            >
+              <RefreshCw data-icon="inline-start" />
+              Backfill<span className="hidden sm:inline"> data keys</span>
+            </Button>
+          )}
         </div>
         <div className="flex items-start gap-2 border-t bg-muted/40 px-5 py-3 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
-            It will wrap each environment's own data key. Keep its escrow file and at least one
-            recipient's private key for as long as any backup needs it: without them, those secrets
-            can't be recovered.
+            It wraps each environment's own data key. Backfill copies secrets of environments in the
+            ledger; others stay quarantined until their environment has an ID. Keep its escrow file
+            and at least one recipient's private key for as long as any backup needs it: without
+            them, those secrets can't be recovered.
           </span>
         </div>
       </Card>

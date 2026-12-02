@@ -84,8 +84,14 @@ recipient's private key, and reads format 1 (v0.6.1) as well as 2. The docs page
 
 With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
 the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3
-cutover, `secrets` stays complete and is the only table exchanges read, so any earlier release can
-be redeployed. Exchanges never load the wrapping key.
+cutover, `secrets` stays complete, so any earlier release can be redeployed.
+
+The backfill (`src/backfill.ts`, `POST /admin/api/backfill`) copies `secrets` rows of configured
+environments the ledger holds, with a compare-and-swap on version and IV, and quarantines every
+other row, never adopting it. Once all of an environment's rows have a current copy it sets
+`environments.data_key_reads_at`, and exchanges then read a copy only while its version and
+`legacy_iv` match the `secrets` row (`loadBundle`). Exchanges load the wrapping key only to read
+copies: if it fails to load, or a copy fails to decrypt, they read the `secrets` row instead.
 
 ## Migrations
 

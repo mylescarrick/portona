@@ -5,7 +5,8 @@ description: Turn on the admin pages behind Cloudflare Access to set secrets and
 
 `/admin` lists environments with their grants, secrets (names, versions, who last changed them and
 their details, never values) and federations. It sets and deletes secrets, records details and
-federations, shows the audit log and re-encrypts secrets after a master key rotation.
+federations, shows the audit log, re-encrypts secrets after a master key rotation, and backfills
+data keys once a wrapping key is set ([Wrapping key escrow](/wrapping-key-escrow/#where-this-stands)).
 
 ## Turning them on
 

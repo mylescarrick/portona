@@ -222,6 +222,7 @@ describe("admin API", () => {
     expect(bundles[1]).toEqual({
       bundle: "acme/sync",
       environment: { id: null, protected: false },
+      dataKeyReads: false,
       grants: [
         expect.objectContaining({ id: "policy:acme/sync", principal: TEST_POLICIES["acme/sync"] }),
       ],
@@ -234,6 +235,7 @@ describe("admin API", () => {
           owner: null,
           expires_at: null,
           notes: null,
+          data_keyed: false,
         }),
       ]) as unknown,
       federations: [],
@@ -448,12 +450,33 @@ describe("admin API", () => {
       text: '{"error":"maintenance"}',
     })
     expect(await secretRow("PAUSED")).toBeNull()
-    for (const path of ["/admin/api/delete", "/admin/api/reencrypt"]) {
+    for (const path of ["/admin/api/delete", "/admin/api/reencrypt", "/admin/api/backfill"]) {
       expect((await call({ path, body, env: maintenance })).status).toBe(503)
     }
     const read = await call({ env: maintenance })
     expect(read.status).toBe(200)
     expect(JSON.parse(read.text)).toMatchObject({ maintenance: true })
+  })
+
+  test("the backfill runs only with the wrapping key, and quarantines bundles without an ID", async () => {
+    const path = "/admin/api/backfill"
+    expect(await call({ path, body: {} })).toEqual({
+      status: 409,
+      text: '{"error":"no_wrapping_key"}',
+    })
+    const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    // No environments with IDs, so the pass records none in the ledger that
+    // other tests set up themselves.
+    const wrapped = {
+      ...env,
+      PORTONA_WRAPPING_KEY: wrappingKey,
+      PORTONA_ACCESS: { environments: {}, grants: {} },
+    } as unknown as Env
+    const { status, text } = await call({ path, body: {}, env: wrapped })
+    expect(status).toBe(200)
+    expect(text).not.toContain("emdash-1")
+    const { quarantined } = JSON.parse(text) as { quarantined: Array<{ bundle: string }> }
+    expect(quarantined.map((q) => q.bundle)).toContain("acme/sync")
   })
 
   test("a submitted value never reaches the logs or an error response, even when the write fails", async () => {

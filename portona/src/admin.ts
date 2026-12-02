@@ -15,7 +15,9 @@ import {
   setDetails,
   setFederation,
   setSecret,
+  listDataKeyReads,
 } from "./store"
+import { backfill } from "./backfill"
 
 // Every path that is not public (see src/server.ts), which includes /admin.
 // Cloudflare Access guards /admin, and this handler verifies Access's token
@@ -145,6 +147,7 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
       const secrets = yield* listSecrets()
       const federations = yield* listFederations()
       const ledger = yield* listLedger()
+      const dataKeyReads = new Set(yield* listDataKeyReads())
       const bundles = new Set([
         ...Object.keys(access.environments),
         ...secrets.map((s) => s.bundle),
@@ -170,6 +173,8 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
             ledger: environment?.id
               ? (conflictOf(ledger, environment.id, bundle) ?? null)
               : undefined,
+            // Whether exchanges read its data-keyed copies (M3 phase 3).
+            dataKeyReads: dataKeyReads.has(bundle),
             grants: access.grants.filter((g) => g.environment === bundle),
             secrets: secrets.filter((s) => s.bundle === bundle),
             federations: federations.filter((f) => f.bundle === bundle),
@@ -217,6 +222,13 @@ const api = Effect.fnUntraced(function* (request: Request, url: URL, admin: stri
       yield* requireLedger(body.bundle)
       const { deleted } = yield* deleteFederation({ ...body, actor: admin })
       return deleted ? json(200, { deleted }) : json(404, { error: "not_found" })
+    }
+    case "POST /admin/api/backfill": {
+      const wrapping = yield* Effect.serviceOption(Wrapping)
+      if (Option.isNone(wrapping)) {
+        return yield* new HttpError({ status: 409, error: "no_wrapping_key" })
+      }
+      return json(200, yield* backfill(admin).pipe(Effect.provideService(Wrapping, wrapping.value)))
     }
     case "POST /admin/api/reencrypt":
       return json(200, yield* reencryptSecrets(admin))

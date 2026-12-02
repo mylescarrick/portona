@@ -13,8 +13,9 @@ encrypted it (the first 16 hex digits of the key's SHA-256). After rotating, arc
 with its id for at least 90 days.
 :::
 
-Backups don't hold the wrapping key or the per-environment data keys yet, since exchanges still
-read the master-key rows. The wrapping key's own copy is its escrow in the deployment repository;
+Backups don't hold the wrapping key or the per-environment data keys yet. Exchanges fall back to
+the master-key rows, which stay complete, so a restore never needs them. After a restore, a
+data-keyed copy whose master-key row changed is ignored, and the next backfill replaces it. The wrapping key's own copy is its escrow in the deployment repository;
 see [Wrapping key escrow](/wrapping-key-escrow/).
 
 ## Maintenance
