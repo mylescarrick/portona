@@ -27,6 +27,7 @@ Portona is a secrets broker. Its tests prove who gets secrets, what gets recorde
 - **Domain** (`exchange`, `store`, `crypto`, `config`, `backup`): was the request accepted or refused, for what reason, and what was recorded? Use Effect tests with real D1.
 - **HTTP handlers** (`handleExchange`, `handleAdmin`): what does the caller see? This covers status, body, headers, identical refusals and nothing written before the checks.
 - **Built Worker in workerd** (`test/worker.test.ts`): is it wired correctly? This covers routes and path spellings, the Access gate, bindings, the cron, and the real `broker-run` client.
+- **Stack** (`test/stack.test.ts`): what `portona/stack` declares, read from its declarations without planning: removal policies, the Access path, bindings and that no key is declared. Planning or deploying needs Cloudflare and happens on staging.
 - **Release** (`scripts/release-smoke.ts`): can a deployment install the packed tarball, assemble it and run it?
 - **Staging** (in the deployment repository): only what workerd can't show, such as edge Access, live JWKS, cron scheduling and hosted migrations.
 

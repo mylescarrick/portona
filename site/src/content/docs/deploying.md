@@ -38,6 +38,59 @@ them.
 Give each deployment, such as staging and production, its own audience, D1 database, R2 bucket,
 master key and rate-limit namespace. A staging token is then refused by production.
 
+## Declaring a deployment with Alchemy (preview)
+
+From v0.6.6 the engine also exports `portona/stack`, which declares a stage's Cloudflare resources
+with [Alchemy](https://alchemy.run): the Worker, its D1 database (with the release's migrations),
+the backup bucket, the rate limit, the daily cron and, with `admin`, a Cloudflare Access
+application on `<host>/admin`. It replaces `cloudflare.config.ts` and `portona-assemble` once a
+deployment moves to it; until then, deploy as above.
+
+```ts
+// alchemy.run.ts
+import * as Alchemy from "alchemy"
+import * as Cloudflare from "@alchemy.run/cloudflare"
+import { Effect } from "effect"
+import { Portona } from "portona/stack"
+import { stagingAccess } from "./access.ts"
+
+export default Alchemy.Stack(
+  "portona",
+  { providers: Cloudflare.providers(), state: Alchemy.localState() },
+  Portona({
+    name: "portona-staging",
+    audience: "urn:portona:example:staging",
+    access: stagingAccess,
+    rateLimit: { namespaceId: 1002 },
+    admin: {
+      host: "portona-staging.<subdomain>.workers.dev",
+      teamDomain: "https://<team>.cloudflareaccess.com",
+      emails: ["you@example.com"],
+    },
+    maintenance: process.env.PORTONA_MAINTENANCE === "on",
+  }),
+)
+```
+
+Install `alchemy`, `@alchemy.run/cloudflare` and `@effect/platform-node` at the versions the
+release lists, and run the CLI with `DO_NOT_TRACK=1`, which turns off its telemetry.
+
+- It deploys the release's prebuilt Worker byte for byte, with the compatibility date and flags it
+  was built for. Nothing is rebundled.
+- The Worker, the database and the bucket are protected: a plan that would delete or replace one
+  fails before anything changes. The Worker is protected because it holds the keys.
+- No key is declared. Set `BROKER_MASTER_KEY` with `cf` and `PORTONA_WRAPPING_KEY` with
+  `portona-keys`, as below; Alchemy leaves secrets it didn't upload alone, so no key reaches its
+  state.
+- Access covers `/admin` only, so `/v1/exchange` and `/healthz` stay public, and `PORTONA_ADMIN`'s
+  audience comes from the application itself. Pass `applicationId` to take over an application made
+  by hand.
+- `access`, `policies` and `admin` are decoded as strictly as the Worker decodes them, so a mistake
+  fails the plan.
+- Alchemy keeps its own record of applied migrations. On its first deploy to an existing database it
+  copies `d1_migrations` into that record, and never writes `d1_migrations` again: after that,
+  apply migrations only through Alchemy.
+
 ## Master key
 
 Generate one with:

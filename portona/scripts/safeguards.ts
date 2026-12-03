@@ -395,6 +395,30 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     test: ["test/worker.test.ts", "every path outside the public ones needs Access"],
     worker: true,
   },
+  {
+    id: "stack-worker-protected",
+    rule: "No deploy can delete or replace the Worker, which holds the keys",
+    file: "src/stack.ts",
+    find: "    }).pipe(RemovalPolicy.protect())\n    return { url",
+    replace: "    })\n    return { url",
+    test: ["test/stack.test.ts", "protects it, the database and the backups"],
+  },
+  {
+    id: "stack-admin-path",
+    rule: "Cloudflare Access covers /admin only, so the exchange stays public",
+    file: "src/stack.ts",
+    find: "domain: `${admin.host}/admin`,",
+    replace: "domain: admin.host,",
+    test: ["test/stack.test.ts", "protects it, the database and the backups"],
+  },
+  {
+    id: "stack-maintenance",
+    rule: "A stage declared in maintenance deploys with PORTONA_MAINTENANCE on",
+    file: "src/stack.ts",
+    find: '...(props.maintenance && { PORTONA_MAINTENANCE: "on" }),',
+    replace: "",
+    test: ["test/stack.test.ts", "binds maintenance only when asked"],
+  },
 ]
 
 type Outcome = "caught" | "SURVIVED" | "stale" | "baseline" | "error" | "timeout"

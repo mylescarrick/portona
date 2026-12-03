@@ -50,6 +50,9 @@ try {
       dependencies: {
         portona: `file:${resolve(tarball)}`,
         cf: packageJson.devDependencies.cf,
+        alchemy: packageJson.devDependencies.alchemy,
+        "@alchemy.run/cloudflare": packageJson.devDependencies["@alchemy.run/cloudflare"],
+        "@effect/platform-node": packageJson.devDependencies["@effect/platform-node"],
       },
     }),
   )
@@ -152,6 +155,50 @@ export default defineConfig(({ mode }) => ({
     keys.code === 64 && keys.output.includes("usage: portona-keys init"),
     "the release ships portona-keys",
     keys.output,
+  )
+
+  // portona/stack, declared as a deployment's alchemy.run.ts would, without
+  // planning: it must deploy the release's own bundle, assets and migrations.
+  await Bun.write(
+    join(dir, "declare.ts"),
+    `import { Stack } from "alchemy"
+import { Effect } from "effect"
+import { Portona } from "portona/stack"
+const resources: Record<string, any> = {}
+await Effect.runPromise(
+  (Portona({
+    name: "smoke",
+    audience: "urn:smoke",
+    access: ${JSON.stringify(TEST_ACCESS)},
+    rateLimit: { namespaceId: 1 },
+  }) as any).pipe(
+    Effect.provideService(Stack, { name: "smoke", stage: "smoke", resources, bindings: {}, actions: {} }),
+  ),
+)
+const worker = resources.Worker.Props
+console.log(JSON.stringify({
+  main: worker.main,
+  assets: worker.assets,
+  migrations: resources.Database.Props.migrations.dir,
+  date: worker.compatibility.date,
+}))
+`,
+  )
+  const declared = run(["bun", "declare.ts"], dir)
+  check(declared.code === 0, "portona/stack declares a stage", declared.output)
+  const stack = JSON.parse(declared.output.trim().split("\n").pop()!) as {
+    main: string
+    assets: string
+    migrations: string
+    date: string
+  }
+  check(
+    resolve(dir, stack.main) === join(prebuilt, "bundle/index.js") &&
+      resolve(dir, stack.assets) === join(prebuilt, "assets") &&
+      resolve(dir, stack.migrations) === join(pkg, "migrations") &&
+      stack.date === prebuiltConfig.compatibilityDate,
+    "portona/stack deploys the release's bundle, assets and migrations",
+    declared.output,
   )
 
   const invalid = run(["bunx", "portona-assemble", "--mode", "invalid"], dir)

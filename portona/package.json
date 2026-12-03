@@ -14,7 +14,8 @@
     "portona-keys": "bin/portona-keys.ts"
   },
   "exports": {
-    "./config": "./src/config.ts"
+    "./config": "./src/config.ts",
+    "./stack": "./src/stack.ts"
   },
   "files": [
     "bin",
@@ -39,9 +40,23 @@
     "@cloudflare/config": "1.0.0-rc.5",
     "effect": "4.2.0"
   },
+  "peerDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.87"
+  },
+  "peerDependenciesMeta": {
+    "@alchemy.run/cloudflare": {
+      "optional": true
+    },
+    "alchemy": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@cloudflare/vite-plugin": "2.0.0-rc.6",
     "@cloudflare/workers-types": "5.20261128.1",
+    "@effect/platform-node": "4.2.0",
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@tailwindcss/vite": "4.3.5",
@@ -51,6 +66,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
+    "alchemy": "2.0.0-beta.87",
     "cf": "1.0.0-rc.6",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",

@@ -33,3 +33,13 @@ reports these figures for any build.
 Exchange responses are unchanged: every refusal still answers the same 403, and a failure answers a
 5xx without detail. A request to `/v1/exchange` with any method but POST now answers 405 with
 `Allow: POST`, where it used to get an empty page.
+
+## Declaring a deployment with Alchemy (preview)
+
+The engine now exports `portona/stack`, which declares a stage's Worker, database, backup bucket,
+rate limit, cron and admin Access application with [Alchemy](https://alchemy.run). It deploys the
+release's Worker unchanged, protects the Worker, the database and the bucket from deletion or
+replacement, keeps Cloudflare Access on `/admin` only, and never declares a key. Existing
+deployments keep working with `cloudflare.config.ts` and `portona-assemble`; moving to the stack is
+optional for now. See
+[Declaring a deployment with Alchemy](/deploying/#declaring-a-deployment-with-alchemy-preview).

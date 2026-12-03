@@ -120,6 +120,24 @@ under a key derived from the wrapping key in place of the value. Digests don't d
 key, so restore drills compare them across a rotation, a restore or a Time Travel rollback. Never
 replace the HMAC with a plain hash: values can be short enough to guess.
 
+## Stack
+
+`src/stack.ts`, exported as `portona/stack`, declares a deployment stage's Cloudflare resources with
+Alchemy (`alchemy` and `@alchemy.run/cloudflare`, exact-pinned devDependencies and optional peers).
+It deploys the release's `dist/worker` with `bundle: false`, so what deploys is what release smoke
+ran. Keep its rules:
+
+- Never declare a key. `BROKER_MASTER_KEY` and `PORTONA_WRAPPING_KEY` are set outside any deploy
+  tool, so they never reach its state.
+- The Worker (which holds the keys), D1 and R2 are `protect`ed.
+- Access covers `<host>/admin` only; never set the Worker's own `access` prop, which gates every
+  path.
+- Decode `access`, `policies` and `admin` as strictly as the Worker does, before declaring anything.
+
+`test/stack.test.ts` checks what it declares without planning: a plan calls the Cloudflare API even
+for new resources, so never run `alchemy plan` or `deploy` without the user's approval and a
+login. Run the CLI with `DO_NOT_TRACK=1`.
+
 ## Migrations
 
 Migrations in `migrations/` only add tables and nullable columns, so the previous release keeps
