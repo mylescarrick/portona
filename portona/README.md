@@ -135,7 +135,15 @@ Finish each rotation before starting the next, so rows are never under more than
    key.
 3. On the admin page, re-encrypt. Rows move to the new key and keep their versions, and the result
    says how many remain on an older key. Repeat until none remain.
-4. Archive the old key by id (see above), then remove `BROKER_MASTER_KEY_PREVIOUS` and deploy.
+4. Check `/admin/api/verify`: every row on the new key id, every digest as before the rotation.
+5. Archive the old key by id (see above), then remove `BROKER_MASTER_KEY_PREVIOUS` and deploy.
+
+Save the new key with its id before setting it. A rollback or restore from before step 3 brings rows
+back under the old key, which decrypts only while it is `BROKER_MASTER_KEY_PREVIOUS`; after step 5,
+set it again from the archive and re-encrypt. Re-encryption stops with an error at the first row
+that decrypts under neither key. If a key is lost, rows under it are gone: only secrets with a current data-keyed copy, in an
+environment whose reads switched to data keys, still reach exchanges. Set a new key with no previous
+key, then set each secret again (the docs' "Rotating the master key" page has the steps).
 
 ## Using an environment
 

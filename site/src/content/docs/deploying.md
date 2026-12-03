@@ -100,7 +100,10 @@ openssl rand -base64 32
 ```
 
 Store it as the Worker secret `BROKER_MASTER_KEY`, and save a copy with its key id in a password
-manager **before** storing any secret. Without it, every secret and every backup is unrecoverable.
+manager **before** storing any secret. A Worker secret can't be read back, so without that copy,
+replacing the key loses every row stored under it, in D1 and in every backup. Only secrets with a
+current data-keyed copy would survive; see
+[If a master key is lost](/rotating-the-master-key/#if-a-master-key-is-lost).
 
 ## Wrapping key
 

@@ -163,8 +163,10 @@ minutes, then turn maintenance off. See [Backups and recovery](/backups-and-reco
 - **The Cloudflare account.** Anyone who can deploy Workers there could ship a modified Worker that
   leaks values on their next use, even though the master key can't be read back. Keep account
   membership small, with 2FA.
-- **A lost master key.** Without it, every secret and backup is unrecoverable. Save it, with its key
-  id, before the first secret is stored.
+- **A lost master key.** Every row under it, in D1 and in backups, is unrecoverable; only secrets
+  with a current data-keyed copy survive, through the wrapping key. Save it, with its key id, before
+  the first secret is stored. See
+  [If a master key is lost](/rotating-the-master-key/#if-a-master-key-is-lost).
 - **The wrapping key's recipients.** Anyone holding a recipient's private key and the escrow file can
   recover the wrapping key, and whoever can add a line to `portona-recipients.pub` on `origin/main`
   before a key is created becomes a recipient. Review that file as you review access configuration.

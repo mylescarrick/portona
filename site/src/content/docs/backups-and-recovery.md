@@ -73,7 +73,8 @@ off. Remove it and deploy to reopen.
    `BROKER_MASTER_KEY_PREVIOUS` only. On the admin page, Keys lists the master key ids in use. If a
    restore brought back rows under an archived key, set the two keys to match, re-encrypt (see
    [Rotating the master key](/rotating-the-master-key/)), and confirm no rows remain on the older key
-   before switching keys again. If the Worker lost its wrapping key, put back the one its escrow
+   before switching keys again. If that key is lost, see
+   [If a master key is lost](/rotating-the-master-key/#if-a-master-key-is-lost). If the Worker lost its wrapping key, put back the one its escrow
    names (see [Wrapping key escrow](/wrapping-key-escrow/#recovering-it)), never a new one. Data
    keys under another wrapping key don't stop exchanges: they read the master-key rows.
 5. **Check every row** (see below), and compare it with a check saved before the recovery, if

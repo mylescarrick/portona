@@ -22,11 +22,11 @@ and secrets were filed under their environment's name, so renaming an environmen
 secrets and recreating a name could hand the old secrets to a new environment. Data keys fix both:
 each environment gets its own key, bound to its ID.
 
-| Key                                  | What it encrypts                                                | Where it lives                                       | If it's lost                                                                   |
-| ------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Master key, `BROKER_MASTER_KEY`      | Every secret in the `secrets` table, which exchanges read today | Worker secret; you keep a copy with its key id       | Every master-key row and backup is unreadable                                  |
-| Wrapping key, `PORTONA_WRAPPING_KEY` | Only the data keys, never a secret directly                     | Worker secret; escrowed in the deployment repository | Every data key it wrapped, and so every value stored under them, is unreadable |
-| Data key, one per environment        | That environment's secrets, in `secrets_v2`                     | D1 `data_keys`, only ever stored wrapped             | Created on the first write; the wrapping key is what has to survive            |
+| Key                                  | What it encrypts                                                | Where it lives                                       | If it's lost                                                                                            |
+| ------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Master key, `BROKER_MASTER_KEY`      | Every secret in the `secrets` table, which exchanges read today | Worker secret; you keep a copy with its key id       | Every master-key row, in D1 and backups, is unreadable; a value with a current data-keyed copy survives |
+| Wrapping key, `PORTONA_WRAPPING_KEY` | Only the data keys, never a secret directly                     | Worker secret; escrowed in the deployment repository | Every data key it wrapped, and so every value stored under them, is unreadable                          |
+| Data key, one per environment        | That environment's secrets, in `secrets_v2`                     | D1 `data_keys`, only ever stored wrapped             | Created on the first write; the wrapping key is what has to survive                                     |
 
 - **A data key is random and never leaves the Worker unwrapped.** The Worker creates it on the first
   admin write to an environment the [ledger](/policies/#environments) holds live, and stores it
