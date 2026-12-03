@@ -41,8 +41,9 @@ An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the 
   `src/server.ts` calls it directly, with no TanStack route, which saves about 5 ms of CPU on an
   isolate's first request. The exchange's services (keys and access configuration) are built once
   per isolate, keyed by `env`.
-- `answerFailures` in `src/http.ts` is the one table that turns failures into responses, for the
-  exchange and `/admin/api`. Add a new failure there, never as a `catchTag` in a handler.
+- `answerFailures` in `src/http.ts` is the one table that turns failures into responses for the
+  exchange and for `src/admin.ts`'s own checks. Add a new failure there, never as a `catchTag` in
+  a handler.
 - The keys come from the Worker's secrets through `PortonaKeys`, an Effect `Config`, and stay
   `Redacted` until they are imported.
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
@@ -51,6 +52,13 @@ An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the 
   token (`src/access.ts`) before serving the page or the JSON API. Add a public route only by adding
   it to `PUBLIC_PATHS`. Never add TanStack server functions; privileged code lives under
   `/admin/api`. Admin responses never include secret values.
+- The admin API is an Effect `HttpApi`: `src/admin-api.ts` holds its endpoints and schemas only,
+  so the page can share it, and `src/admin-server.ts` its handlers. `src/admin.ts` checks Access,
+  the CSRF header, maintenance and the body size first, then imports `admin-server` lazily, so
+  exchanges never load it. Each API failure is a `Schema.Error` with one status that encodes as
+  `{"error": "<code>"}`; a body that doesn't decode is a 400 `bad_request` and is never logged.
+  Any field that can be absent is `optionalKey`, left out rather than set to `undefined`, which
+  the JSON codec would send as `null`. Secret values decode straight to `Redacted`.
 - Audit rows are written only for tokens whose signature verified; earlier failures are logged.
   `PORTONA_MAINTENANCE: "on"` refuses exchanges and admin changes without writing to D1, and the
   daily cron skips every task.
