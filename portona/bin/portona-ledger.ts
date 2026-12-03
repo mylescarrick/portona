@@ -12,25 +12,32 @@
 // deciding that the old name's secrets should not reach whatever now holds
 // it. The deleted secrets stay in R2 backups for 90 days, and a restore
 // skips them.
-import { Schema } from "effect"
-import { parseArgs } from "node:util"
+import { Console, Effect } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 import { BundleName } from "../src/config"
 import { retireBatch } from "../src/ledger"
+import { main } from "./cli"
 
-const { values, positionals } = parseArgs({
-  options: { by: { type: "string" } },
-  allowPositionals: true,
-})
-const [command, name] = positionals
-if (command !== "retire" || !name || positionals.length !== 2 || !values.by) {
-  console.error("usage: portona-ledger retire <app/environment> --by <who> > retire.json")
-  process.exit(64)
-}
-if (!Schema.is(BundleName)(name as unknown)) {
-  console.error(`portona-ledger: ${name} is not an environment name (app/environment)`)
-  process.exit(64)
-}
-console.error(
-  `Retiring ${name}: its secrets and federations will be deleted. The batch fails, changing nothing, if the ledger has no live ${name}.`,
+const retire = Command.make(
+  "retire",
+  {
+    name: Argument.String("app/environment").pipe(
+      Argument.withDescription("The environment name to retire"),
+      Argument.withSchema(BundleName),
+    ),
+    by: Flag.String("by").pipe(Flag.withDescription("Who is retiring it, for the audit row")),
+  },
+  Effect.fn(function* ({ name, by }) {
+    yield* Console.error(
+      `Retiring ${name}: its secrets and federations will be deleted. The batch fails, changing nothing, if the ledger has no live ${name}.`,
+    )
+    yield* Console.log(JSON.stringify(retireBatch(name, new Date().toISOString(), by)))
+  }),
+).pipe(Command.withDescription("Write the D1 batch that retires an environment name"))
+
+main(
+  Command.make("portona-ledger").pipe(
+    Command.withDescription("Retire environment names from Portona's ledger"),
+    Command.withSubcommands([retire]),
+  ),
 )
-console.log(JSON.stringify(retireBatch(name, new Date().toISOString(), values.by)))

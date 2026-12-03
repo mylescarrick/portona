@@ -262,8 +262,8 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "escrow-pushed-first",
     rule: "A wrapping key reaches the Worker only once origin holds its escrow",
     file: "bin/portona-keys.ts",
-    find: 'gitOrFail(\n  ["push", "--quiet", "origin", `HEAD:refs/heads/${BRANCH}`],',
-    replace: 'gitOrFail(\n  ["status"],',
+    find: 'gitOrFail(\n    ["push", "--quiet", "origin", `HEAD:refs/heads/${BRANCH}`],',
+    replace: 'gitOrFail(\n    ["status"],',
     test: [
       "test/keys.test.ts",
       "pushes the key's escrow to every recipient before the Worker gets it",
@@ -281,8 +281,8 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "escrow-recheck-before-set",
     rule: "portona-keys init never replaces a wrapping key set while it ran",
     file: "bin/portona-keys.ts",
-    find: "if (await hasWrappingKey()) {\n  fail(`${worker} got a",
-    replace: "if (false) {\n  fail(`${worker} got a",
+    find: "if (await hasWrappingKey()) {\n    fail(`${worker} got a",
+    replace: "if (false) {\n    fail(`${worker} got a",
     test: ["test/keys.test.ts", "or once another key exists"],
   },
   {

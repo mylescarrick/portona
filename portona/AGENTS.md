@@ -28,6 +28,10 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 - The engine's own build has no modes; `portona-assemble --mode` is where a deployment's modes take
   effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
+- `portona-keys`, `portona-restore` and `portona-ledger` are `effect/cli` commands run through
+  `main` in `bin/cli.ts`, which keeps their contract: usage errors exit 64 with help on stderr, and
+  a handler's `Fail` prints `<bin>: <message>` to stderr and exits 1. Stdout carries only the
+  command's output (a batch, a key, or `--help`). `client/broker-run.ts` stays dependency-free.
 
 ## UI
 

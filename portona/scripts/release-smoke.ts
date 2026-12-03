@@ -153,7 +153,7 @@ export default defineConfig(({ mode }) => ({
 
   const keys = run(["bunx", "portona-keys"], dir)
   check(
-    keys.code === 64 && keys.output.includes("usage: portona-keys init"),
+    keys.code === 64 && keys.output.includes("portona-keys <subcommand>"),
     "the release ships portona-keys",
     keys.output,
   )
