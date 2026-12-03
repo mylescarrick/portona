@@ -43,6 +43,11 @@ The Worker sends the page only after its Access check, and the script and styles
 engine code and no data. A secret's value stays wrapped in the page, so it can't be printed or
 logged, and the form forgets it once it has sent it.
 
+React and TanStack Start have left the Worker, which is now a plain fetch handler. Its JavaScript
+falls from 2,200 KB to 1,270 KB (511 KB to 306 KB gzipped), and its entry module from 752 KB to
+10 KB. `/` and `/healthz` answer as before. Any other path that passes the Access check and isn't
+the admin page answers a plain 404.
+
 ![The Environments view: the stat strip, the older-key notice and each environment's grants and secrets, unchanged in look](./v0.6.6/desktop-environments.png)
 
 ![Setting a secret: environment, name and a password field for the value](./v0.6.6/desktop-set-secret.png)

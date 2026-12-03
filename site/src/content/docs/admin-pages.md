@@ -30,7 +30,7 @@ The Worker doesn't rely on Access alone:
 - Paths containing `%` or `//` are refused, so the router can't read a path differently from that
   check.
 - Requests that change anything must also send `X-Broker-Request: 1` and a same-origin `Origin`.
-- There are no TanStack server functions: `/_serverFn` is refused.
+- There are no server functions: `/_serverFn` is refused.
 
 The page itself runs in the browser. The Worker sends its HTML only after these checks, and the
 script and styles it loads hold engine code and no data. Everything it shows comes from

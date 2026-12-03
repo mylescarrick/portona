@@ -1,4 +1,3 @@
-import handler from "@tanstack/react-start/server-entry"
 import { env } from "cloudflare:workers"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
@@ -15,20 +14,51 @@ import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
 // can reach the admin page without it.
 const PUBLIC_PATHS: ReadonlySet<string> = new Set(["/", "/healthz", "/v1/exchange"])
 
-// The Worker entry. /v1/exchange goes straight to its Effect handler, so a
-// cold exchange never loads TanStack's route chunks. The admin page is a
-// shell for the Effect UI app in ui/; TanStack Start serves the rest. The
-// daily cron runs here.
+// The landing page: what this Worker is, and nothing about its deployment.
+const HOME = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portona</title>
+  </head>
+  <body>
+    <main>
+      <h1>Portona</h1>
+      <p>Trade a short-lived workload identity token for a bundle of secrets.</p>
+    </main>
+  </body>
+</html>
+`
+
+// The public pages besides the exchange.
+const publicPage = async (pathname: string) => {
+  if (pathname === "/healthz") {
+    await env.DB.prepare("select 1").first()
+    return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } })
+  }
+  return new Response(HOME, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    },
+  })
+}
+
+// The Worker entry: a plain fetch handler and the daily cron. /v1/exchange
+// goes straight to its Effect handler; every path but the public ones goes
+// through the Access check, and only /admin and /admin/* get the admin
+// page's shell, which loads the Effect UI app in ui/.
 export default {
   fetch(request) {
     const { pathname } = new URL(request.url)
-    // The router decodes paths and may treat empty segments differently from
-    // the checks below. Portona's routes need neither, so refuse both.
+    // A router may decode paths or treat empty segments differently from the
+    // checks below. Portona's routes need neither, so refuse both.
     if (pathname.includes("%") || pathname.includes("//")) {
       return new Response("Bad request", { status: 400 })
     }
-    // Server functions would be RPC endpoints. Portona has none, so none may
-    // be served, even to an admin.
+    // Server functions would be RPC endpoints. Portona has none, and this
+    // stays refused so none can ever be served, even to an admin.
     if (/^\/_serverFn/i.test(pathname)) return new Response("Not found", { status: 404 })
     if (pathname === "/v1/exchange") {
       if (request.method !== "POST") {
@@ -36,13 +66,15 @@ export default {
       }
       return Effect.runPromise(handleExchange(request, env))
     }
-    if (PUBLIC_PATHS.has(pathname)) return handler.fetch(request)
+    if (PUBLIC_PATHS.has(pathname)) return publicPage(pathname)
     // /admin and its client-side routes get the admin page's shell; anything
-    // else that passed the Access check gets TanStack's not-found page.
+    // else that passed the Access check is not found.
     const page = () =>
-      pathname === "/admin" || pathname.startsWith("/admin/")
-        ? Promise.resolve(adminShell())
-        : Promise.resolve(handler.fetch(request))
+      Promise.resolve(
+        pathname === "/admin" || pathname.startsWith("/admin/")
+          ? adminShell()
+          : new Response("Not found", { status: 404 }),
+      )
     return Effect.runPromise(handleAdmin(request, env, page))
   },
 

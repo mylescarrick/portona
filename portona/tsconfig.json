@@ -4,7 +4,6 @@
     "lib": ["es2024", "dom", "dom.iterable"],
     "module": "preserve",
     "moduleResolution": "bundler",
-    "jsx": "react-jsx",
     "types": ["bun", "vite/client"],
     "strict": true,
     "exactOptionalPropertyTypes": true,
@@ -12,10 +11,7 @@
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "paths": {
-      "@/*": ["./src/*"]
-    }
+    "skipLibCheck": true
   },
   "include": [
     "src",

@@ -17,8 +17,8 @@ import {
 // Cloudflare Access guards /admin, and this handler verifies Access's token
 // itself before serving anything: the admin page, or the JSON API under
 // /admin/api that the page calls (src/admin-api.ts, served by
-// src/admin-server.ts). There are no TanStack server functions; src/server.ts
-// refuses /_serverFn.
+// src/admin-server.ts). There are no server functions; src/server.ts refuses
+// /_serverFn in case a framework ever brings them back.
 
 // A value of MAX_VALUE_BYTES, JSON-escaped, fits with room to spare.
 const MAX_BODY_BYTES = 8 * MAX_VALUE_BYTES

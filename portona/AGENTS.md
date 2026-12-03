@@ -1,8 +1,8 @@
 # Portona
 
-An OIDC secrets broker on Cloudflare Workers, built on Effect. `src/server.ts` sends `/v1/exchange`
-straight to `src/http.ts`, the admin page is an Effect UI app in `ui/`, and TanStack Start (React)
-still serves `/` until it is removed.
+An OIDC secrets broker on Cloudflare Workers, built on Effect. `src/server.ts` is a plain fetch
+handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page is an Effect UI app in
+`ui/`. There is no React or page framework in the Worker.
 
 ## Commands
 
@@ -25,8 +25,8 @@ still serves `/` until it is removed.
 - This package is the generic engine. Deployments, with their policies, account IDs and names,
   live in separate repositories that run `bin/portona-assemble.ts` on a release built by
   `bun run build:release`. Never add deployment-specific values here.
-- `cf build --mode` is ignored for TanStack Start projects (cf 1.0.0-rc.6); `portona-assemble --mode`
-  is where modes take effect.
+- The engine's own build has no modes; `portona-assemble --mode` is where a deployment's modes take
+  effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 
 ## UI
@@ -53,8 +53,7 @@ still serves `/` until it is removed.
 
 - `src/http.ts` owns `/v1/exchange`: rate limit, bearer and body checks run before any D1 write;
   every refusal returns the same 403, and broker failures return a 5xx without detail.
-  `src/server.ts` calls it directly, with no TanStack route, which saves about 5 ms of CPU on an
-  isolate's first request. The exchange's services (keys and access configuration) are built once
+  `src/server.ts` calls it directly, and nothing else loads on an isolate's first exchange. The exchange's services (keys and access configuration) are built once
   per isolate, keyed by `env`.
 - `answerFailures` in `src/http.ts` is the one table that turns failures into responses for the
   exchange and for `src/admin.ts`'s own checks. Add a new failure there, never as a `catchTag` in
@@ -64,9 +63,9 @@ still serves `/` until it is removed.
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
 - `src/server.ts` serves `/`, `/healthz` and `/v1/exchange` publicly, refuses paths containing `%`
   or `//` and `/_serverFn`, and sends every other path to `src/admin.ts`, which verifies the Access
-  token (`src/access.ts`) before serving the admin page's shell or the JSON API. Add a public route only by adding
-  it to `PUBLIC_PATHS`. Never add TanStack server functions; privileged code lives under
-  `/admin/api`. Admin responses never include secret values.
+  token (`src/access.ts`) before serving the admin page's shell or the JSON API. Add a public route
+  only by adding it to `PUBLIC_PATHS`. Never add server functions or another RPC surface;
+  privileged code lives under `/admin/api`. Admin responses never include secret values.
 - The admin API is an Effect `HttpApi`: `src/admin-api.ts` holds its endpoints and schemas only,
   so the page can share it, and `src/admin-server.ts` its handlers. `src/admin.ts` checks Access,
   the CSRF header, maintenance and the body size first, then imports `admin-server` lazily, so

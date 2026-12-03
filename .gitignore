@@ -2,7 +2,6 @@
 .cloudflare
 .dev.vars
 .output
-.tanstack
 .wrangler
 dist
 node_modules
