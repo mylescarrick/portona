@@ -16,7 +16,7 @@ import { Console, Effect } from "effect"
 import { Argument, Command } from "effect/cli"
 import { basename } from "node:path"
 import { decodeBackup, restoreBatch } from "../src/backup"
-import { fail, main } from "./cli"
+import { fail, main, write } from "./cli"
 
 main(
   Command.make(
@@ -41,8 +41,8 @@ main(
           `${backup.environments?.length ?? 0} ledger rows, ${backup.federations?.length ?? 0} federations`,
         ].join("\n"),
       )
-      yield* Console.log(
-        JSON.stringify(restoreBatch(backup, new Date().toISOString(), basename(file))),
+      yield* write(
+        `${JSON.stringify(restoreBatch(backup, new Date().toISOString(), basename(file)))}\n`,
       )
     }),
   ).pipe(Command.withDescription("Write the D1 batch that restores a Portona backup")),

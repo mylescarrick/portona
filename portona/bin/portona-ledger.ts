@@ -12,11 +12,11 @@
 // deciding that the old name's secrets should not reach whatever now holds
 // it. The deleted secrets stay in R2 backups for 90 days, and a restore
 // skips them.
-import { Console, Effect } from "effect"
+import { Console, Effect, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { BundleName } from "../src/config"
 import { retireBatch } from "../src/ledger"
-import { main } from "./cli"
+import { main, write } from "./cli"
 
 const retire = Command.make(
   "retire",
@@ -25,13 +25,16 @@ const retire = Command.make(
       Argument.withDescription("The environment name to retire"),
       Argument.withSchema(BundleName),
     ),
-    by: Flag.String("by").pipe(Flag.withDescription("Who is retiring it, for the audit row")),
+    by: Flag.String("by").pipe(
+      Flag.withDescription("Who is retiring it, for the audit row"),
+      Flag.withSchema(Schema.NonEmptyString),
+    ),
   },
   Effect.fn(function* ({ name, by }) {
     yield* Console.error(
       `Retiring ${name}: its secrets and federations will be deleted. The batch fails, changing nothing, if the ledger has no live ${name}.`,
     )
-    yield* Console.log(JSON.stringify(retireBatch(name, new Date().toISOString(), by)))
+    yield* write(`${JSON.stringify(retireBatch(name, new Date().toISOString(), by))}\n`)
   }),
 ).pipe(Command.withDescription("Write the D1 batch that retires an environment name"))
 

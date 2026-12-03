@@ -30,8 +30,10 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 - `portona-keys`, `portona-restore` and `portona-ledger` are `effect/cli` commands run through
   `main` in `bin/cli.ts`, which keeps their contract: usage errors exit 64 with help on stderr, and
-  a handler's `Fail` prints `<bin>: <message>` to stderr and exits 1. Stdout carries only the
-  command's output (a batch, a key, or `--help`). `client/broker-run.ts` stays dependency-free.
+  any failure or defect prints `<bin>: <message>` to stderr, with no stack trace, and exits 1.
+  Stdout carries only the command's output (a batch, a key, or `--help`), written with `write`,
+  which fails the command if stdout can't take it. Required string flags use
+  `Schema.NonEmptyString`. `client/broker-run.ts` stays dependency-free.
 
 ## UI
 
@@ -65,6 +67,9 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 - The keys come from the Worker's secrets through `PortonaKeys`, an Effect `Config`, and stay
   `Redacted` until they are imported.
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
+- The admin page's built browser code (`/admin-ui/*`: JS, CSS and fonts) is a static asset, served
+  before the Worker runs and so outside the Access check. It holds engine code only, the same code
+  as this public repository; never put data, config or the shell's HTML there.
 - `src/server.ts` serves `/`, `/healthz` and `/v1/exchange` publicly, refuses paths containing `%`
   or `//` and `/_serverFn`, and sends every other path to `src/admin.ts`, which verifies the Access
   token (`src/access.ts`) before serving the admin page's shell or the JSON API. Add a public route

@@ -29,7 +29,7 @@
 // --check it prints only the key id, as a recovery drill; without, it writes
 // the key to stdout, which must not be a terminal.
 import { resolveAndParseConfig } from "@cloudflare/config"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { realpathSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
@@ -79,10 +79,11 @@ const recover = async (file: string, check: boolean) => {
   const { key_id, binding, worker } = escrow as Escrow
   if (id !== key_id) fail(`${file} decrypted to key ${id}, not ${key_id}`)
   if (check) {
-    console.log(
-      `ok ${id}: ${fingerprint} recovers ${binding} of ${worker}. Check the Worker's Keys view shows ${id}.`,
+    await Bun.write(
+      Bun.stdout,
+      `ok ${id}: ${fingerprint} recovers ${binding} of ${worker}. Check the Worker's Keys view shows ${id}.\n`,
     )
-  } else process.stdout.write(key)
+  } else await Bun.write(Bun.stdout, key)
 }
 
 const init = async (mode: string, singleRecipient: boolean) => {
@@ -243,6 +244,7 @@ main(
         {
           mode: Flag.String("mode").pipe(
             Flag.withDescription("The cloudflare.config.ts mode whose Worker gets the key"),
+            Flag.withSchema(Schema.NonEmptyString),
           ),
           singleRecipient: Flag.Boolean("single-recipient").pipe(
             Flag.withDescription("Allow a portona-recipients.pub with one recipient"),
