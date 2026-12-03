@@ -24,7 +24,7 @@ const GIT_ENV = {
 }
 const sh = (argv: Array<string>, opts: { stdin?: Uint8Array | string; cwd?: string } = {}) => {
   const result = Bun.spawnSync(argv, {
-    cwd: opts.cwd,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     env: { ...process.env, ...GIT_ENV },
     stdin: opts.stdin === undefined ? "ignore" : Buffer.from(opts.stdin),
   })

@@ -108,7 +108,7 @@ const call = async ({
   const request = new Request(`${ORIGIN}${path}`, {
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: all,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
   })
   const response = await Effect.runPromise(
     handleAdmin(

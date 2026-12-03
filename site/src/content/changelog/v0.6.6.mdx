@@ -1,0 +1,35 @@
+---
+version: v0.6.6
+date: 2026-12-03T01:27:00Z
+title: Cheaper exchanges
+summary: Exchanges skip the page framework and reuse each isolate's loaded keys, so a fresh isolate's first refusal costs about half the CPU it did and warm exchanges about a quarter less.
+---
+
+## Upgrading
+
+No migration and no configuration change. Deploy as usual.
+
+## Cheaper exchanges
+
+`/v1/exchange` now goes straight from the Worker's router to the exchange, without passing through
+the framework that renders the admin page. Each isolate also loads its master and wrapping keys and
+decodes its access configuration once, and reuses them for every later exchange, rather than doing
+it for every request.
+
+Measured on the built Worker in workerd, against v0.6.5:
+
+| Exchange                      | v0.6.5   | v0.6.6   |
+| ----------------------------- | -------- | -------- |
+| First request, refused        | 11 ms    | 6 ms     |
+| Later requests, granted       | 6 ms     | 5 ms     |
+| First request, granted (cold) | 20–30 ms | 20–30 ms |
+
+The figures are process CPU on a test machine, so compare them with each other rather than with
+Cloudflare's billed CPU. They matter on Workers Free, whose limit is 10 ms of CPU per request:
+refusals and warm grants stay well inside it, while a fresh isolate's first grant, which checks the
+issuer's signing key, measures above it here in every version. `bun run cpu-budget` in the engine
+reports these figures for any build.
+
+Exchange responses are unchanged: every refusal still answers the same 403, and a failure answers a
+5xx without detail. A request to `/v1/exchange` with any method but POST now answers 405 with
+`Allow: POST`, where it used to get an empty page.

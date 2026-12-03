@@ -4,7 +4,7 @@ import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
 import { MasterKeys } from "./crypto"
-import { inMaintenance, masterKeysFor } from "./http"
+import { handleExchange, inMaintenance, masterKeysFor } from "./http"
 import { recordConfigured } from "./ledger"
 import { loadAccess } from "./policies"
 import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
@@ -14,8 +14,9 @@ import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
 // can reach the admin page without it.
 const PUBLIC_PATHS: ReadonlySet<string> = new Set(["/", "/healthz", "/v1/exchange"])
 
-// The Worker entry: TanStack Start serves HTTP, and the daily cron runs here.
-// /v1/exchange is src/routes/v1/exchange.ts.
+// The Worker entry. /v1/exchange goes straight to its Effect handler, so a
+// cold exchange never loads TanStack's route chunks; TanStack Start serves the
+// pages. The daily cron runs here.
 export default {
   fetch(request) {
     const { pathname } = new URL(request.url)
@@ -27,6 +28,12 @@ export default {
     // Server functions would be RPC endpoints. Portona has none, so none may
     // be served, even to an admin.
     if (/^\/_serverFn/i.test(pathname)) return new Response("Not found", { status: 404 })
+    if (pathname === "/v1/exchange") {
+      if (request.method !== "POST") {
+        return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } })
+      }
+      return Effect.runPromise(handleExchange(request, env))
+    }
     if (PUBLIC_PATHS.has(pathname)) return handler.fetch(request)
     return Effect.runPromise(handleAdmin(request, env, async () => handler.fetch(request)))
   },

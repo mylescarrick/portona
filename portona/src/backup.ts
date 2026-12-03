@@ -200,7 +200,9 @@ export const deleteOldBackups = Effect.fnUntraced(function* () {
   const expired: Array<string> = []
   let cursor: string | undefined
   do {
-    const page = yield* Effect.promise(() => bucket.list({ prefix: PREFIX, cursor }))
+    const page = yield* Effect.promise(() =>
+      bucket.list({ prefix: PREFIX, ...(cursor ? { cursor } : {}) }),
+    )
     expired.push(...page.objects.map((o) => o.key).filter((key) => key < oldest))
     cursor = page.truncated ? page.cursor : undefined
   } while (cursor)

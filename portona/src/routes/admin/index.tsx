@@ -121,7 +121,7 @@ const call = async <T,>(path: string, body?: unknown): Promise<T> => {
   const response = await fetch(`/admin/api/${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { "x-broker-request": "1", "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
   })
   const json = (await response.json().catch(() => ({}))) as T & { error?: string }
   if (!response.ok) throw new Error(json.error ?? `HTTP ${response.status}`)
@@ -147,7 +147,7 @@ function Admin() {
   const [audit, setAudit] = useState<Array<AuditRow>>([])
   const [notice, setNotice] = useState<Notice>()
   // The secret form's target: a bundle to add to, plus a name when replacing one.
-  const [adding, setAdding] = useState<{ bundle: string; name?: string }>()
+  const [adding, setAdding] = useState<{ bundle: string; name?: string | undefined }>()
   const [describing, setDescribing] = useState<SecretInfo>()
   const [federating, setFederating] = useState<string>()
   const [loadedAt, setLoadedAt] = useState<Date>()
@@ -1204,7 +1204,7 @@ function SetSecretDialog({
   onSave,
 }: {
   bundles: Array<string>
-  target: { bundle: string; name?: string } | undefined
+  target: { bundle: string; name?: string | undefined } | undefined
   onClose: () => void
   onSave: (bundle: string, name: string, value: string) => Promise<void>
 }) {

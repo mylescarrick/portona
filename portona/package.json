@@ -1,6 +1,6 @@
 {
   "name": "portona",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "OIDC secrets broker on Cloudflare Workers",
   "repository": "github:mylescarrick/portona",
   "private": true,
@@ -31,12 +31,13 @@
     "build:release": "cf build && rm -rf dist && mkdir -p dist && cp -R .cloudflare/output/v1/workers/default dist/worker",
     "types": "cf workers types",
     "preview:admin": "bun run build && bun scripts/admin-preview.ts",
+    "cpu-budget": "bun scripts/cpu-budget.ts",
     "safeguards": "bun scripts/safeguards.ts"
   },
   "dependencies": {
     "@cloudflare/build-output-utils": "1.0.0-rc.5",
     "@cloudflare/config": "1.0.0-rc.5",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-rc.6",

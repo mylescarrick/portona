@@ -8,7 +8,7 @@ type MasterKey = { readonly id: string; readonly key: CryptoKey }
 // decrypts rows that still carry its key_id.
 export class MasterKeys extends Context.Service<
   MasterKeys,
-  { readonly current: MasterKey; readonly previous?: MasterKey }
+  { readonly current: MasterKey; readonly previous?: MasterKey | undefined }
 >()("portona/MasterKeys") {}
 
 export class ValueTooLarge extends Schema.TaggedError<ValueTooLarge>()("ValueTooLarge", {

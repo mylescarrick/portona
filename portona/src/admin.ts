@@ -1,8 +1,17 @@
-import { Cause, Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { AccessJwks, RemoteAccessJwks, verifyAdmin } from "./access"
 import { BundleName, decodeAdminConfig, SecretName } from "./config"
 import { MasterKeys, MAX_VALUE_BYTES, Wrapping } from "./crypto"
-import { inMaintenance, json, readCapped, servicesFor, wrappingFor, type PortonaEnv } from "./http"
+import {
+  answerFailures,
+  HttpError,
+  inMaintenance,
+  json,
+  readCapped,
+  servicesFor,
+  wrappingFor,
+  type PortonaEnv,
+} from "./http"
 import { conflictOf, listLedger, recordEnvironment } from "./ledger"
 import { Access, environmentFor } from "./policies"
 import {
@@ -57,11 +66,6 @@ const AUDIT_PAGE_SIZE = 50
 
 type AdminEnv = PortonaEnv & { readonly PORTONA_ADMIN?: unknown }
 
-class HttpError extends Schema.TaggedError<HttpError>()("HttpError", {
-  status: Schema.Number,
-  error: Schema.String,
-}) {}
-
 const readBody = <S extends Schema.Top>(request: Request, schema: S) =>
   Effect.gen(function* () {
     const text = yield* readCapped(request, MAX_BODY_BYTES)
@@ -100,24 +104,7 @@ export const handleAdmin = (
     return yield* api(request, url, admin, env).pipe(
       Effect.provide(wrappingFor(env).pipe(Layer.provideMerge(servicesFor(env)))),
     )
-  }).pipe(
-    Effect.provide(accessJwks),
-    Effect.catchTags({
-      AdminDenied: (denied) =>
-        Effect.sync(() => {
-          console.warn("admin denied", denied.reason)
-          return json(403, { error: "forbidden" })
-        }),
-      JwksUnavailable: () => Effect.succeed(json(503, { error: "unavailable" })),
-      HttpError: (e) => Effect.succeed(json(e.status, { error: e.error })),
-    }),
-    Effect.catchCause((cause) =>
-      Effect.sync(() => {
-        console.error("admin request failed", Cause.pretty(cause))
-        return json(500, { error: "internal" })
-      }),
-    ),
-  )
+  }).pipe(Effect.provide(accessJwks), answerFailures("admin request failed"))
 
 // New secrets and federations go only into configured environments.
 const requireEnvironment = (bundle: string) =>

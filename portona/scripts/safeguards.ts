@@ -373,8 +373,8 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     id: "exchange-wrapping-optional",
     rule: "A wrapping key that fails to load never stops exchanges",
     file: "src/http.ts",
-    find: "Layer.merge(optionalWrapping(env).pipe(",
-    replace: "Layer.merge(wrappingFor(env).pipe(",
+    find: "ManagedRuntime.make(optionalWrapping(env).pipe(",
+    replace: "ManagedRuntime.make(wrappingFor(env).pipe(",
     test: ["test/http.test.ts", "a wrapping key that fails to load"],
   },
   {

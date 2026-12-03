@@ -1,8 +1,20 @@
-import { Cause, Effect, Layer, Schema } from "effect"
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Redacted,
+  Schema,
+} from "effect"
+import { AdminDenied } from "./access"
 import { BundleName, SecretName } from "./config"
 import { importMasterKey, importWrappingKey, MasterKeys, Wrapping } from "./crypto"
 import { exchange } from "./exchange"
 import { Access, loadAccess } from "./policies"
+import { JwksUnavailable, Refused } from "./refusal"
 import { Db } from "./store"
 import { Jwks, RemoteJwks } from "./token"
 
@@ -73,31 +85,43 @@ export const readCapped = (request: Request, max: number) =>
     return new TextDecoder().decode(bytes)
   })
 
+// The keys, read from the Worker's secrets. They stay Redacted until they are
+// imported, so logging or printing the config never shows them. An empty
+// value counts as unset.
+export const PortonaKeys = Config.all({
+  master: Config.Redacted("BROKER_MASTER_KEY"),
+  previousMaster: Config.option(Config.Redacted("BROKER_MASTER_KEY_PREVIOUS")),
+  wrapping: Config.option(Config.Redacted("PORTONA_WRAPPING_KEY")),
+  audience: Config.option(Config.String("BROKER_AUDIENCE")),
+})
+const keysFor = (env: PortonaEnv) => PortonaKeys.parse(ConfigProvider.fromUnknown(env))
+
 export const masterKeysFor = (env: PortonaEnv) =>
   Layer.effect(
     MasterKeys,
     Effect.gen(function* () {
-      const current = yield* importMasterKey(env.BROKER_MASTER_KEY)
-      const previous = env.BROKER_MASTER_KEY_PREVIOUS
-        ? yield* importMasterKey(env.BROKER_MASTER_KEY_PREVIOUS)
+      const keys = yield* keysFor(env)
+      const current = yield* importMasterKey(Redacted.value(keys.master))
+      const previous = Option.isSome(keys.previousMaster)
+        ? yield* importMasterKey(Redacted.value(keys.previousMaster.value))
         : undefined
       return { current, previous }
     }),
   )
 
-// The wrapping key, for admin writes and the backfill.
+// The wrapping key, for admin writes and the backfill, or no Wrapping service
+// when PORTONA_WRAPPING_KEY is unset.
 export const wrappingFor = (env: PortonaEnv) =>
-  env.PORTONA_WRAPPING_KEY
-    ? Layer.effect(
-        Wrapping,
-        Effect.gen(function* () {
-          if (!env.BROKER_AUDIENCE)
-            return yield* Effect.die(new Error("BROKER_AUDIENCE is not set"))
-          const key = yield* importWrappingKey(env.PORTONA_WRAPPING_KEY!)
-          return { ...key, audience: env.BROKER_AUDIENCE }
-        }),
-      )
-    : Layer.empty
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const keys = yield* keysFor(env)
+      if (Option.isNone(keys.wrapping)) return Layer.empty
+      if (Option.isNone(keys.audience))
+        return yield* Effect.die(new Error("BROKER_AUDIENCE is not set"))
+      const key = yield* importWrappingKey(Redacted.value(keys.wrapping.value))
+      return Layer.succeed(Wrapping, { ...key, audience: keys.audience.value })
+    }),
+  )
 
 // For exchanges, the wrapping key if it loads, or none: they then read legacy
 // rows, so a wrapping key problem can't stop them.
@@ -113,6 +137,67 @@ export const servicesFor = (env: PortonaEnv) =>
     Layer.effect(Access, loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS)),
     masterKeysFor(env),
   )
+
+// The exchange's services, built once for each env. In a Worker, env is the
+// same object for the life of an isolate, so warm requests reuse the imported
+// master and wrapping keys and the decoded access configuration. A failed
+// build stays failed for the isolate, as it would on every request anyway; a
+// new deploy (new secrets or config) starts new isolates.
+const exchangeRuntimes = new WeakMap<
+  PortonaEnv,
+  ManagedRuntime.ManagedRuntime<Db | Access | MasterKeys, unknown>
+>()
+const exchangeServices = (env: PortonaEnv) => {
+  let runtime = exchangeRuntimes.get(env)
+  if (!runtime) {
+    runtime = ManagedRuntime.make(optionalWrapping(env).pipe(Layer.provideMerge(servicesFor(env))))
+    exchangeRuntimes.set(env, runtime)
+  }
+  return runtime.contextEffect
+}
+
+// An admin request's own refusal, such as a missing secret or a bad body.
+export class HttpError extends Schema.TaggedError<HttpError>()("HttpError", {
+  status: Schema.Number,
+  error: Schema.String,
+}) {}
+
+// What the caller sees for each failure, for the exchange and the admin API.
+// Every refusal answers one 403 per surface, with its reason only in the audit
+// log or the console. Anything not in this table is a 500 that names nothing;
+// its log line carries tags, bundle and secret names, never values.
+type Failure = Refused | AdminDenied | JwksUnavailable | HttpError
+const answers: { [T in Failure["_tag"]]: (failure: Extract<Failure, { _tag: T }>) => Response } = {
+  Refused: () => json(403, { error: "refused" }),
+  AdminDenied: (denied) => {
+    console.warn("admin denied", denied.reason)
+    return json(403, { error: "forbidden" })
+  },
+  JwksUnavailable: () => json(503, { error: "unavailable" }),
+  HttpError: (e) => json(e.status, { error: e.error }),
+}
+const isFailure = (e: unknown): e is Failure =>
+  e instanceof Refused ||
+  e instanceof AdminDenied ||
+  e instanceof JwksUnavailable ||
+  e instanceof HttpError
+
+export const answerFailures =
+  (logAs: string) =>
+  <E, R>(self: Effect.Effect<Response, E, R>): Effect.Effect<Response, never, R> =>
+    self.pipe(
+      Effect.catch((e) =>
+        isFailure(e)
+          ? Effect.sync(() => (answers[e._tag] as (failure: Failure) => Response)(e))
+          : Effect.fail(e),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          console.error(logAs, Cause.pretty(cause))
+          return json(500, { error: "internal" })
+        }),
+      ),
+    )
 
 export const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } })
@@ -151,22 +236,6 @@ export const handleExchange = (
       environment: (environment ?? bundle)!,
       names: names && [...new Set(names)],
       audience: env.BROKER_AUDIENCE,
-    }).pipe(
-      Effect.provide(
-        Layer.merge(optionalWrapping(env).pipe(Layer.provideMerge(servicesFor(env))), jwks),
-      ),
-    )
+    }).pipe(Effect.provide(jwks), Effect.provide(yield* exchangeServices(env)))
     return json(200, result)
-  }).pipe(
-    Effect.catchTags({
-      Refused: () => Effect.succeed(json(403, { error: "refused" })),
-      JwksUnavailable: () => Effect.succeed(json(503, { error: "unavailable" })),
-    }),
-    Effect.catchCause((cause) =>
-      Effect.sync(() => {
-        // Errors here carry tags, bundle and secret names, never values.
-        console.error("exchange failed", Cause.pretty(cause))
-        return json(500, { error: "internal" })
-      }),
-    ),
-  )
+  }).pipe(answerFailures("exchange failed"))

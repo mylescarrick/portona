@@ -1,7 +1,7 @@
 # Portona
 
-An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the exchange endpoint
-and admin pages; Effect holds the domain logic.
+An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the admin pages,
+`src/server.ts` sends `/v1/exchange` straight to `src/http.ts`, and Effect holds the domain logic.
 
 ## Commands
 
@@ -13,6 +13,9 @@ and admin pages; Effect holds the domain logic.
 - `bun run types` regenerates `.cloudflare/types` from `cloudflare.config.ts`.
 - `bun run preview:admin` builds the Worker and serves the admin pages on port 8788 with placeholder
   data behind a mocked Cloudflare Access, for screenshots (`scripts/admin-preview.ts`).
+- `bun run cpu-budget [runs]` measures the built Worker's CPU per exchange in workerd and fails above
+  Workers Free's 10 ms for a cold refusal or a warm grant. Run `bun run build` first. Run it before
+  and after any change to what the exchange loads, and compare the two.
 
 ## Toolchain notes
 
@@ -34,8 +37,14 @@ and admin pages; Effect holds the domain logic.
 ## HTTP
 
 - `src/http.ts` owns `/v1/exchange`: rate limit, bearer and body checks run before any D1 write;
-  every refusal returns the same 403, and broker failures return a 5xx without detail. The route
-  file only passes the request and `env` to it.
+  every refusal returns the same 403, and broker failures return a 5xx without detail.
+  `src/server.ts` calls it directly, with no TanStack route, which saves about 5 ms of CPU on an
+  isolate's first request. The exchange's services (keys and access configuration) are built once
+  per isolate, keyed by `env`.
+- `answerFailures` in `src/http.ts` is the one table that turns failures into responses, for the
+  exchange and `/admin/api`. Add a new failure there, never as a `catchTag` in a handler.
+- The keys come from the Worker's secrets through `PortonaKeys`, an Effect `Config`, and stay
+  `Redacted` until they are imported.
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
 - `src/server.ts` serves `/`, `/healthz` and `/v1/exchange` publicly, refuses paths containing `%`
   or `//` and `/_serverFn`, and sends every other path to `src/admin.ts`, which verifies the Access
