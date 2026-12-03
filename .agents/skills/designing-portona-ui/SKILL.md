@@ -9,11 +9,12 @@ description: "Portona's visual design language: a calm, neutral, dense dashboard
 
 ## Stack
 
-- shadcn/ui, style `radix-nova`, configured in `portona/components.json`. Add components with `bunx shadcn@4.23.1 add <name> -y`; run it in `portona/`; they land in `portona/src/components/ui` and are ours to edit. Compose them; do not hand-roll a button, input, dialog, select, tabs or table that shadcn has.
-- Tailwind CSS v4. Theme tokens live in `portona/src/styles.css`; there is no `tailwind.config`. Use token classes (`bg-card`, `text-muted-foreground`, `border-border`) rather than raw palette colours such as `zinc-500`.
-- Icons: `lucide-react` only, imported per icon (`import { KeyRound } from "lucide-react"`). shadcn components already use it.
+- Effect UI (`effect/ui`, public preview, in `effect` 4.2.0), rendered in the browser only. The admin page lives in `portona/ui/`: `app.ts` (root component and shell), `pages.ts` (pages as view functions of the root's `h`), `forms.ts` (each form a component in a kit `Dialog`), `data.ts` (Queries and Commands) and `view.ts` (the styled pieces). Read `node_modules/effect/ai-docs/src/90_ui/` for the framework's own guide.
+- Kit components (`effect/ui/kit`) for behaviour that's easy to get wrong: `Dialog`, `AlertDialog`, `Menu` and `Tabs`. They are headless: draw each part with an `h` builder carrying the classes, and keep `open` in the Model. Give every kit instance a `key` when a view holds more than one, and handle every event its `onEmit` record names. Native `<form>`, `<input>`, `<select>`, `<textarea>` and checkboxes are enough for fields, and keep the browser's `required` and `pattern` checks.
+- The look is shadcn/ui's radix-nova, carried over as class strings in `ui/view.ts` (`button(variant, size)`, `card`, `input`, `headCell`, `tab`, `dialogPopup` and the rest). Reuse them; don't restate a variant's classes in a page. There is no tailwind-merge, so a variant sets its own border colour rather than overriding a base one. `portona/src/components/ui` holds the old React components until React leaves the Worker; don't use them.
+- Tailwind CSS v4. Theme tokens live in `portona/src/styles.css`, which `ui/styles.css` imports; there is no `tailwind.config`. Use token classes (`bg-card`, `text-muted-foreground`, `border-border`) rather than raw palette colours such as `zinc-500`.
+- Icons: Lucide shapes in `ui/icons.ts`, drawn inline by `icon(h, name)` from `ui/view.ts`. Add a shape there, copied from lucide.dev, when a page needs one.
 - Fonts: Geist for text and Geist Mono for machine values, both self-hosted through `@fontsource-variable`.
-- Class merging: `cn` from `@/lib/utils`.
 
 ## Palette
 
@@ -26,7 +27,7 @@ Rams/Braun colours, defined as tokens in `portona/src/styles.css`: charcoal `#22
 - **Mono for machine values.** Secret names, key ids, versions, durations, timestamps, thread ids and table column headers use `font-mono`. Numbers that line up use `tabular-nums`.
 - **Light borders, almost no shadow.** Cards are white with a 1px `border` and `rounded-xl`. Only buttons, segmented-control thumbs and floating layers (dialogs, menus, tooltips) get `shadow-xs` or more.
 - **Dense but airy.** Small text, generous padding: cards `p-5`/`p-6`, table rows about `h-14` with two-line cells, `gap-4` to `gap-6` between cards.
-- **Never display a secret value.** Value inputs are `type="password"` with `autoComplete="off"`, and no screen echoes one back.
+- **Never display a secret value.** Value inputs are `type="password"` with `autocomplete="off"`, no screen echoes one back, and the value stays `Schema.Redacted` in the form's Model and messages.
 
 ## Layout
 
@@ -42,12 +43,12 @@ Rams/Braun colours, defined as tokens in `portona/src/styles.css`: charcoal `#22
 - **Icon tile:** `size-8 rounded-lg` with a tinted background and the icon in its colour, such as `bg-info/10 text-info`. Use the neutral `bg-muted text-muted-foreground` unless the colour carries meaning.
 - **Status pill:** a rounded-full `bg-muted` pill with a `size-1.5 rounded-full` dot in the status colour and a `text-xs` label, such as "Current key" or "Older key".
 - **"New" or notice badge:** a small `text-xs` label in the accent colour on a 10% tint of it (`bg-warning/10 text-warning`).
-- **Segmented control:** shadcn `Tabs` with `TabsList`. The track is `bg-muted`, and the active thumb is white with `shadow-xs`. Use it for filters and ranges with two to five options.
+- **Segmented control:** the kit's `Tabs`, drawn with `tabList` and `tab` from `ui/view.ts`. The track is `bg-muted`, and the active thumb is white with `shadow-xs`. Use it for filters and ranges with two to five options.
 - **Progress bar:** `h-1.5 rounded-full bg-muted` track with an `bg-info` fill, or `bg-warning` above about 85%.
 - **Charts:** grey bars (`bg-muted-foreground/20`), with the highlighted bar `bg-foreground`. Tooltips are `bg-foreground text-background` with mono text. Axis labels are mono and muted.
-- **Buttons:** one primary (`default`, Braun orange) per view, for the main create action. Everything else is `outline`, or `ghost` for icon-only actions in dense rows. Destructive actions confirm through `AlertDialog`, never `window.confirm`.
+- **Buttons:** one primary (`default`, Braun orange) per view, for the main create action. Everything else is `outline`, or `ghost` for icon-only actions in dense rows. Destructive actions confirm through the kit's `AlertDialog`, never `window.confirm`.
 - **Empty states:** a single muted sentence inside the card, plus the action that fills it.
 
 ## Check your work
 
-Render every changed state in a browser at 2x and compare it with `reference.png`: the neutral palette, the font weights, the mono values, the border weight, and colour used only for status.
+Build with `bun run --cwd portona build`, serve it with `bun run preview:admin`, and render every changed state in a browser at 2x and compare it with `reference.png`: the neutral palette, the font weights, the mono values, the border weight, and colour used only for status.

@@ -28,8 +28,8 @@
   ],
   "scripts": {
     "dev": "cf dev",
-    "build": "cf build",
-    "build:release": "cf build && rm -rf dist && mkdir -p dist && cp -R .cloudflare/output/v1/workers/default dist/worker",
+    "build": "vite build --config ui/vite.config.ts && cf build",
+    "build:release": "bun run build && rm -rf dist && mkdir -p dist && cp -R .cloudflare/output/v1/workers/default dist/worker",
     "types": "cf workers types",
     "preview:admin": "bun run build && bun scripts/admin-preview.ts",
     "cpu-budget": "bun scripts/cpu-budget.ts",

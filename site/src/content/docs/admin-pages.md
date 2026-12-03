@@ -32,10 +32,15 @@ The Worker doesn't rely on Access alone:
 - Requests that change anything must also send `X-Broker-Request: 1` and a same-origin `Origin`.
 - There are no TanStack server functions: `/_serverFn` is refused.
 
+The page itself runs in the browser. The Worker sends its HTML only after these checks, and the
+script and styles it loads hold engine code and no data. Everything it shows comes from
+`/admin/api`, which never returns a value.
+
 ## Setting secrets
 
 A secret needs a configured environment, a name shaped like an environment variable, and a value
-of at most 16 KB. Values are typed into password fields and never sent back. Each change is a
+of at most 16 KB. Values are typed into password fields and never sent back. The page keeps a value
+wrapped so it can't be printed or logged, and forgets it once it has sent it. Each change is a
 compare-and-swap on the secret's version, and its audit row, with your email as the actor, commits
 in the same batch.
 

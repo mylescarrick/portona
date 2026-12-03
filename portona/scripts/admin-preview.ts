@@ -245,7 +245,8 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 8788),
   async fetch(request) {
     const url = new URL(request.url)
-    if (url.pathname.startsWith("/assets/")) {
+    // Static assets, as Cloudflare serves them ahead of the Worker.
+    if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/admin-ui/")) {
       const file = Bun.file(`${out}/assets${url.pathname}`)
       if (await file.exists()) return new Response(file)
     }

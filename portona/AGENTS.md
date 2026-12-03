@@ -1,7 +1,8 @@
 # Portona
 
-An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the admin pages,
-`src/server.ts` sends `/v1/exchange` straight to `src/http.ts`, and Effect holds the domain logic.
+An OIDC secrets broker on Cloudflare Workers, built on Effect. `src/server.ts` sends `/v1/exchange`
+straight to `src/http.ts`, the admin page is an Effect UI app in `ui/`, and TanStack Start (React)
+still serves `/` until it is removed.
 
 ## Commands
 
@@ -10,6 +11,7 @@ An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the 
   which would shadow them.
 - `bun run dev` starts `cf dev` on port 5173. It prints a Local Explorer API for querying local D1
   and invoking the `scheduled` handler.
+  It serves the admin page's app from the last `bun run build`; rebuild after changing `ui/`.
 - `bun run types` regenerates `.cloudflare/types` from `cloudflare.config.ts`.
 - `bun run preview:admin` builds the Worker and serves the admin pages on port 8788 with placeholder
   data behind a mocked Cloudflare Access, for screenshots (`scripts/admin-preview.ts`).
@@ -29,10 +31,23 @@ An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the 
 
 ## UI
 
-- shadcn/ui (radix-nova), Tailwind CSS v4 and lucide-react. Load the `designing-portona-ui` skill
-  before building or restyling any page. Add components with `bunx shadcn@4.23.1 add <name> -y`.
-- UI packages are devDependencies: they are bundled into the Worker at build time, and releases ship
-  the prebuilt bundle.
+- The admin page is an Effect UI app (`effect/ui`, public preview) in `ui/`, rendered in the
+  browser only. `ui/app.ts` is the root component, `ui/pages.ts` its three pages as view functions,
+  `ui/forms.ts` the three forms, and `ui/data.ts` the Queries and Commands over the typed admin
+  client in `ui/api.ts`, which is built from `src/admin-api.ts`. Load the `designing-portona-ui`
+  skill before building or restyling any page.
+- `bun run build` builds `ui/main.ts` with Vite into `public/admin-ui/` (ignored by git), which
+  `cf build` ships as static assets: engine code only, never data. `src/admin-shell.ts` is the HTML
+  page that loads them, served for `/admin` and `/admin/*` only after the Access check.
+- A secret's value is `Schema.Redacted` in the form's Model, its messages and the Command that
+  saves it, and is unwrapped only to fill its input. The `ui-value-redacted` safeguard checks it.
+- Test components with `HtmlPlay` on `TestHost` under `bun:test` (`test/ui.test.ts`), over a fake
+  `HttpClient`, never a fake of the app's own services. `@effect/ui-devtools` must never ship:
+  release smoke fails if the admin bundle contains it.
+- `bun check` needs a zero-argument query's `args` written with a return type
+  (`(): Record<string, never> => ({})`); tsc accepts it bare.
+- UI packages are devDependencies: they are bundled at build time, and releases ship the prebuilt
+  bundle.
 
 ## HTTP
 
@@ -49,7 +64,7 @@ An OIDC secrets broker on Cloudflare Workers. TanStack Start (React) serves the 
 - `client/broker-run.ts` must stay dependency-free beyond Bun, and must never print secret values.
 - `src/server.ts` serves `/`, `/healthz` and `/v1/exchange` publicly, refuses paths containing `%`
   or `//` and `/_serverFn`, and sends every other path to `src/admin.ts`, which verifies the Access
-  token (`src/access.ts`) before serving the page or the JSON API. Add a public route only by adding
+  token (`src/access.ts`) before serving the admin page's shell or the JSON API. Add a public route only by adding
   it to `PUBLIC_PATHS`. Never add TanStack server functions; privileged code lives under
   `/admin/api`. Admin responses never include secret values.
 - The admin API is an Effect `HttpApi`: `src/admin-api.ts` holds its endpoints and schemas only,

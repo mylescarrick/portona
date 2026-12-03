@@ -2,6 +2,7 @@ import handler from "@tanstack/react-start/server-entry"
 import { env } from "cloudflare:workers"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
+import { adminShell } from "./admin-shell"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
 import { MasterKeys } from "./crypto"
 import { handleExchange, inMaintenance, masterKeysFor } from "./http"
@@ -15,8 +16,9 @@ import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
 const PUBLIC_PATHS: ReadonlySet<string> = new Set(["/", "/healthz", "/v1/exchange"])
 
 // The Worker entry. /v1/exchange goes straight to its Effect handler, so a
-// cold exchange never loads TanStack's route chunks; TanStack Start serves the
-// pages. The daily cron runs here.
+// cold exchange never loads TanStack's route chunks. The admin page is a
+// shell for the Effect UI app in ui/; TanStack Start serves the rest. The
+// daily cron runs here.
 export default {
   fetch(request) {
     const { pathname } = new URL(request.url)
@@ -35,7 +37,13 @@ export default {
       return Effect.runPromise(handleExchange(request, env))
     }
     if (PUBLIC_PATHS.has(pathname)) return handler.fetch(request)
-    return Effect.runPromise(handleAdmin(request, env, async () => handler.fetch(request)))
+    // /admin and its client-side routes get the admin page's shell; anything
+    // else that passed the Access check gets TanStack's not-found page.
+    const page = () =>
+      pathname === "/admin" || pathname.startsWith("/admin/")
+        ? Promise.resolve(adminShell())
+        : Promise.resolve(handler.fetch(request))
+    return Effect.runPromise(handleAdmin(request, env, page))
   },
 
   // Daily. Each task runs even if another fails; any failure fails the run,

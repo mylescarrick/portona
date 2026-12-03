@@ -419,6 +419,14 @@ export const SAFEGUARDS: ReadonlyArray<Safeguard> = [
     replace: "",
     test: ["test/stack.test.ts", "binds maintenance only when asked"],
   },
+  {
+    id: "ui-value-redacted",
+    rule: "The admin page holds a typed secret value only as a Redacted, never in its state as text",
+    file: "ui/forms.ts",
+    find: "SecretMessage.UpdatedValue({ value: Redacted.make(value) })",
+    replace: "SecretMessage.UpdatedValue({ value: value as never })",
+    test: ["test/ui.test.ts", "holds and hands on the value only as a Redacted"],
+  },
 ]
 
 type Outcome = "caught" | "SURVIVED" | "stale" | "baseline" | "error" | "timeout"

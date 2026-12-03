@@ -10,6 +10,7 @@
 import { Glob } from "bun"
 import { Effect, Layer } from "effect"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -155,6 +156,21 @@ export default defineConfig(({ mode }) => ({
     keys.code === 64 && keys.output.includes("usage: portona-keys init"),
     "the release ships portona-keys",
     keys.output,
+  )
+
+  // The admin page's browser bundle ships, without Effect UI's DevTools,
+  // whose message log and MCP server could drive the page.
+  const adminUi = [...new Glob("assets/admin-ui/*.js").scanSync(prebuilt)]
+  check(adminUi.includes("assets/admin-ui/app.js"), "the release ships the admin page's app")
+  const devtools = adminUi.filter((file) =>
+    // Set only by @effect/ui-devtools' in-page layer; effect/ui itself
+    // mentions plain `data-effect-ui-devtools`.
+    readFileSync(join(prebuilt, file), "utf8").includes("effect-ui-devtools-highlight"),
+  )
+  check(
+    devtools.length === 0,
+    "the admin page ships without Effect UI DevTools",
+    devtools.join(", "),
   )
 
   // portona/stack, declared as a deployment's alchemy.run.ts would, without

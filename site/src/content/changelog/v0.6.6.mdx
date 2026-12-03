@@ -34,6 +34,21 @@ Exchange responses are unchanged: every refusal still answers the same 403, and 
 5xx without detail. A request to `/v1/exchange` with any method but POST now answers 405 with
 `Allow: POST`, where it used to get an empty page.
 
+## The admin page, rebuilt on Effect UI
+
+The admin page is now an [Effect UI](https://effect.website/docs/v4/onboarding) app that runs in
+the browser and calls the typed admin API, the same API and schemas the Worker serves. It looks and
+works as before, at desktop and phone width: every view, form, confirmation and notice is the same.
+The Worker sends the page only after its Access check, and the script and styles it loads hold
+engine code and no data. A secret's value stays wrapped in the page, so it can't be printed or
+logged, and the form forgets it once it has sent it.
+
+![The Environments view: the stat strip, the older-key notice and each environment's grants and secrets, unchanged in look](./v0.6.6/desktop-environments.png)
+
+![Setting a secret: environment, name and a password field for the value](./v0.6.6/desktop-set-secret.png)
+
+![The Environments view on a phone, with tabs in place of the sidebar](./v0.6.6/phone-environments.png)
+
 ## Declaring a deployment with Alchemy (preview)
 
 The engine now exports `portona/stack`, which declares a stage's Worker, database, backup bucket,
