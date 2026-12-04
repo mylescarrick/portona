@@ -2,7 +2,7 @@ import { Clock, Context, Effect, Layer, Schema } from "effect"
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose"
 import type { AdminConfig } from "./config"
 import { JwksUnavailable } from "./refusal"
-import { CLOCK_SKEW_SECONDS, isJwksOutage } from "./token"
+import { CLOCK_SKEW_SECONDS, isJwksOutage, SIGNATURE_ALGORITHMS } from "./token"
 
 // The keys that sign a Cloudflare Access team's tokens, by team domain.
 // Production fetches the team's certs; tests supply a local key set.
@@ -36,7 +36,7 @@ export const verifyAdmin = Effect.fnUntraced(function* (request: Request, config
   const { payload } = yield* Effect.tryPromise({
     try: () =>
       jwtVerify(token, getKey, {
-        algorithms: ["RS256"],
+        algorithms: SIGNATURE_ALGORITHMS,
         issuer: config.teamDomain,
         audience: config.audience,
         clockTolerance: CLOCK_SKEW_SECONDS,

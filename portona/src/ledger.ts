@@ -3,11 +3,11 @@ import type { AccessConfig } from "./policies"
 import { Db } from "./store"
 
 // The environment ledger: which ID each name has had. Secrets are stored by
-// name until M3 keys them by ID, so a configuration that renames an
-// environment, or recreates a name under a new ID, would otherwise hand the
-// old name's secrets to whatever now holds it. The ledger records the first
-// (ID, name) pair the Worker sees and refuses any configuration that
-// disagrees with it, until the old name is retired (bin/portona-ledger.ts).
+// environment ID, and a configuration that renames an environment, or
+// recreates a name under a new ID, must not quietly hand one environment's
+// secrets to another or strand them. The ledger records the first (ID, name)
+// pair the Worker sees and refuses any configuration that disagrees with it,
+// until the old name is retired (bin/portona-ledger.ts).
 
 export type LedgerRow = {
   readonly id: string
@@ -87,11 +87,12 @@ export const listLedger = Effect.fnUntraced(function* () {
 
 // The D1 batch that retires a name, for `cf d1 query <id> --batch @file`. In
 // one transaction it records an audit row listing the secrets let go, deletes
-// the name's secrets and federations, and marks its live ledger row retired,
-// so the name can be configured under a new ID. It fails, changing nothing,
-// if the name has no live ledger row.
+// the live ID's secrets, data keys and federations, and marks its ledger row
+// retired, so the name can be configured under a new ID. It fails, changing
+// nothing, if the name has no live ledger row.
 export const retireBatch = (name: string, retiredAt: string, actor: string) => {
   const live = "exists (select 1 from environments where name = ? and retired_at is null)"
+  const liveId = "(select id from environments where name = ? and retired_at is null)"
   return [
     {
       // name is NOT NULL, so this insert fails the batch when there is no live row.
@@ -100,25 +101,16 @@ export const retireBatch = (name: string, retiredAt: string, actor: string) => {
       params: [name],
     },
     {
-      sql: `insert into audit (at, actor, action, bundle, names, outcome)
+      sql: `insert into audit (at, actor, action, bundle, names, outcome, environment_id)
             select ?, ?, 'retire', ?,
-              (select json_group_array(name) from (select name from secrets where bundle = ? order by name)),
-              'ok:' || (select id from environments where name = ? and retired_at is null)`,
+              (select json_group_array(name) from
+                (select name from secrets where environment_id = ${liveId} order by name)),
+              'ok', ${liveId}`,
       params: [retiredAt, actor, name, name, name],
     },
-    { sql: "delete from secrets where bundle = ?", params: [name] },
-    // The live ID's data-keyed copies and data keys go with them.
-    {
-      sql: `delete from secrets_v2 where environment_id =
-              (select id from environments where name = ? and retired_at is null)`,
-      params: [name],
-    },
-    {
-      sql: `delete from data_keys where environment_id =
-              (select id from environments where name = ? and retired_at is null)`,
-      params: [name],
-    },
-    { sql: "delete from federations where bundle = ?", params: [name] },
+    { sql: `delete from secrets where environment_id = ${liveId}`, params: [name] },
+    { sql: `delete from data_keys where environment_id = ${liveId}`, params: [name] },
+    { sql: `delete from federations where environment_id = ${liveId}`, params: [name] },
     {
       sql: "update environments set retired_at = ? where name = ? and retired_at is null",
       params: [retiredAt, name],
@@ -126,12 +118,11 @@ export const retireBatch = (name: string, retiredAt: string, actor: string) => {
   ]
 }
 
-// The daily cron's pass: records every configured environment with an ID,
+// The daily cron's pass: records every configured environment,
 // and fails, naming each conflict, if any disagrees with the ledger.
 export const recordConfigured = Effect.fnUntraced(function* (access: AccessConfig) {
   const conflicts: Array<string> = []
   for (const [name, { id }] of Object.entries(access.environments)) {
-    if (!id) continue
     const conflict = yield* recordEnvironment(id, name)
     if (conflict) {
       conflicts.push(

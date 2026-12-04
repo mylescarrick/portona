@@ -1,23 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
 import { Glob } from "bun"
-import { Effect, Layer } from "effect"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { statSync } from "node:fs"
 import { join } from "node:path"
 import { BrokerError, run } from "../client/broker-run"
-import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setSecret } from "../src/store"
 import { AMP_ISSUER, ISSUERS } from "../src/token"
-import {
-  AUDIENCE,
-  githubClaims,
-  jwk,
-  sign,
-  TEST_ACCESS,
-  TEST_POLICIES,
-  validClaims,
-} from "./issuer"
+import { AUDIENCE, githubClaims, jwks, seed, sign, TEST_ACCESS, validClaims } from "./issuer"
 import { applyMigrations } from "./miniflare"
 
 // End to end: the built Worker running in workerd, called by the client.
@@ -66,7 +55,7 @@ const accessToken = () =>
     .setExpirationTime("10m")
     .sign(accessKey.privateKey)
 
-const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 // The built Worker with its own D1 and R2, and any extra bindings.
 const startWorker = (extraEnv: Record<string, { type: "text"; value: string }> = {}) => {
   const mf = new Miniflare({
@@ -84,8 +73,7 @@ const startWorker = (extraEnv: Record<string, { type: "text"; value: string }> =
             DB: { type: "d1" },
             BACKUPS: { type: "r2" },
             BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
-            BROKER_MASTER_KEY: { type: "text", value: masterKey },
-            PORTONA_POLICIES: { type: "json", value: TEST_POLICIES },
+            PORTONA_WRAPPING_KEY: { type: "text", value: wrappingKey },
             PORTONA_ACCESS: { type: "json", value: TEST_ACCESS },
             PORTONA_ADMIN: {
               type: "json",
@@ -104,7 +92,7 @@ const startWorker = (extraEnv: Record<string, { type: "text"; value: string }> =
             handler: (request) =>
               request.url === `${AMP_ISSUER}/jwks.json` ||
               request.url === ISSUERS["github-actions"].jwks
-                ? MiniflareResponse.json({ keys: [jwk] })
+                ? MiniflareResponse.json(jwks)
                 : request.url === `${ACCESS_TEAM}/cdn-cgi/access/certs`
                   ? MiniflareResponse.json({ keys: [accessJwk] })
                   : new MiniflareResponse("not found", { status: 404 }),
@@ -121,33 +109,12 @@ const mf = startWorker()
 const db = await mf.getD1Database("DB")
 await applyMigrations(db)
 // PATH is a name the client never asks for, so it must not reach the command.
-await Effect.runPromise(
-  Effect.andThen(
-    setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }),
-    setSecret({ bundle: "acme/sync", name: "PATH", value: "/nowhere", actor: "seed" }),
-  )
-    .pipe(
-      Effect.andThen(
-        setSecret({ bundle: "acme/deploy", name: "DEPLOY_KEY", value: "deploy-1", actor: "seed" }),
-      ),
-    )
-    .pipe(
-      Effect.andThen(
-        setSecret({ bundle: "webapp/staging", name: "TWILIO_SID", value: "sid-s", actor: "seed" }),
-      ),
-    )
-    .pipe(
-      Effect.provide(
-        Layer.merge(
-          Layer.succeed(Db, db),
-          Layer.effect(
-            MasterKeys,
-            Effect.map(importMasterKey(masterKey), (current) => ({ current })),
-          ),
-        ),
-      ),
-    ),
-)
+await seed(db, wrappingKey, [
+  ["acme/sync", "EMDASH_TOKEN", "emdash-1"],
+  ["acme/sync", "PATH", "/nowhere"],
+  ["acme/deploy", "DEPLOY_KEY", "deploy-1"],
+  ["webapp/staging", "TWILIO_SID", "sid-s"],
+])
 const url = String(await mf.ready)
 
 const mintToken =
@@ -166,7 +133,7 @@ const client = (overrides: Partial<Parameters<typeof run>[0]> = {}) =>
   run({
     url,
     audience: AUDIENCE,
-    bundle: "acme/sync",
+    environment: "acme/sync",
     names: ["EMDASH_TOKEN"],
     command: checkSecret,
     mintToken: mintToken(),
@@ -184,7 +151,7 @@ const brokerRun = async (options: { url: string; github: string; command: Array<
     [
       process.execPath,
       join(pkg, "client/broker-run.ts"),
-      "--bundle",
+      "--environment",
       "acme/deploy",
       "--env",
       "DEPLOY_KEY",
@@ -254,6 +221,13 @@ test("in a GitHub Actions job, the broker-run CLI exchanges the job's OIDC token
   }
 })
 
+test("the Worker accepts a token signed with ML-DSA-65 by a key the issuer publishes", async () => {
+  // workerd verifies ML-DSA only with the webcrypto_modern_algorithms flag.
+  const pq = async (audience: string) =>
+    sign({ ...validClaims(Date.now()), aud: audience }, { key: "pq" })
+  expect(await client({ mintToken: pq })).toBe(7)
+})
+
 test("the client stops without running the command when Portona refuses, without echoing its reply", async () => {
   await expect(client({ mintToken: mintToken({ project_id: "another-project" }) })).rejects.toThrow(
     new BrokerError("Portona refused acme/sync: HTTP 403"),
@@ -262,7 +236,7 @@ test("the client stops without running the command when Portona refuses, without
 
 test("the client fetches only granted names from a narrowed grant, recording the grant", async () => {
   const code = await client({
-    bundle: "webapp/staging",
+    environment: "webapp/staging",
     names: ["TWILIO_SID"],
     command: [process.execPath, "-e", "process.exit(process.env.TWILIO_SID === 'sid-s' ? 7 : 1)"],
   })
@@ -282,12 +256,12 @@ test("the client fetches only granted names from a narrowed grant, recording the
 })
 
 test("Portona refuses a missing or ungranted name, so the command never runs", async () => {
-  for (const [bundle, names] of [
+  for (const [environment, names] of [
     ["acme/sync", ["EMDASH_TOKEN", "MISSING_TOKEN"]],
     ["webapp/staging", ["TWILIO_SID", "STRIPE_KEY"]],
   ] as const) {
-    await expect(client({ bundle, names: [...names] })).rejects.toThrow(
-      new BrokerError(`Portona refused ${bundle}: HTTP 403`),
+    await expect(client({ environment, names: [...names] })).rejects.toThrow(
+      new BrokerError(`Portona refused ${environment}: HTTP 403`),
     )
   }
 })
@@ -393,7 +367,7 @@ test("the daily cron writes an encrypted backup to R2", async () => {
   const text = await (await (await mf.getR2Bucket("BACKUPS")).get(backups.objects[0].key))!.text()
   expect(text).toContain("EMDASH_TOKEN")
   expect(text).not.toContain("emdash-1")
-  expect(JSON.parse(text)).toMatchObject({ format: "portona-backup/2" })
+  expect(JSON.parse(text)).toMatchObject({ format: "portona-backup/3" })
 })
 
 test("in maintenance, the daily cron writes nothing, so a recovery's backup and ledger stay as they are", async () => {

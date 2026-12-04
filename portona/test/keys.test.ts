@@ -3,13 +3,12 @@ import { createHash } from "node:crypto"
 import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { escrowTo, parseRecipients } from "../src/escrow"
 
 // portona-keys against a real git repository with a bare "origin", and a
 // fake `cf` that only records each call (its arguments, its stdin, and which
 // escrow files origin/main held at that moment) and answers as told.
-// Recipient keys come from ssh-keygen, and the escrow is checked with
-// ssh-keygen and openssl, independently of Portona's own code.
+// Recipients come from age-keygen, and escrows are opened with the age
+// binary, independently of Portona's own code.
 const bin = join(import.meta.dir, "..", "bin", "portona-keys.ts")
 const scratch = await mkdtemp(join(tmpdir(), "portona-keys-"))
 afterAll(() => rm(scratch, { recursive: true, force: true }))
@@ -32,59 +31,16 @@ const sh = (argv: Array<string>, opts: { stdin?: Uint8Array | string; cwd?: stri
     throw new Error(`${argv.join(" ")} failed: ${result.stderr.toString()}`)
   return result.stdout
 }
-const keyPair = async (name: string, type: "rsa" | "ed25519", bits?: number, format = "PKCS8") => {
+const identity = (name: string, pq = true) => {
   const path = join(scratch, name)
-  sh([
-    "ssh-keygen",
-    "-q",
-    "-t",
-    type,
-    ...(bits ? ["-b", String(bits)] : []),
-    "-m",
-    format,
-    "-N",
-    "",
-    "-C",
-    name,
-    "-f",
-    path,
-  ])
-  return {
-    path,
-    pub: await Bun.file(`${path}.pub`).text(),
-    // OpenSSH's own fingerprint, the expected value.
-    fingerprint: sh(["ssh-keygen", "-lf", `${path}.pub`])
-      .toString()
-      .split(" ")[1],
-  }
+  sh(["age-keygen", ...(pq ? [] : ["-pq=false"]), "-o", path])
+  const recipient = sh(["age-keygen", "-y", path]).toString().trim()
+  return { path, recipient, pub: `# ${name}\n${recipient}\n` }
 }
-const [alice, bob, stranger, carol] = await Promise.all([
-  keyPair("alice", "rsa", 3072),
-  keyPair("bob", "rsa", 3072),
-  keyPair("stranger", "rsa", 3072),
-  // PKCS#1 (BEGIN RSA PRIVATE KEY), which `op read` can also return.
-  keyPair("carol", "rsa", 3072, "PEM"),
-])
-const team = `# The team\n${alice.pub}${bob.pub}`
-
-// Alice's key with its modulus padded by a zero byte: the same number, but
-// not OpenSSH's encoding, so its fingerprint isn't Alice's.
-const padded = (() => {
-  const [type, data, comment] = alice.pub.trim().split(" ")
-  const wire = Buffer.from(data, "base64")
-  const fields: Array<Buffer> = []
-  for (let at = 0; at < wire.length; at += 4 + wire.readUInt32BE(at)) {
-    fields.push(wire.subarray(at + 4, at + 4 + wire.readUInt32BE(at)))
-  }
-  fields[2] = Buffer.concat([Buffer.of(0), fields[2]])
-  const out = Buffer.concat(fields.flatMap((f) => [Buffer.alloc(4), f]))
-  let at = 0
-  for (const f of fields) {
-    out.writeUInt32BE(f.length, at)
-    at += 4 + f.length
-  }
-  return `${type} ${out.toString("base64")} ${comment}\n`
-})()
+const [alice, bob, stranger, carol] = ["alice", "bob", "stranger", "carol"].map((name) =>
+  identity(name),
+)
+const team = `${alice.pub}${bob.pub}`
 
 const CF = `#!/usr/bin/env bun
 const argv = process.argv.slice(2)
@@ -95,8 +51,9 @@ const pushed = ls.stdout.toString().split("\\n").filter(Boolean)
 const before = fs.readFileSync(process.env.FAKE_LOG, "utf8").split("\\n").filter(Boolean).length
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ argv, stdin, pushed }) + "\\n")
 if (argv[2] === "list") {
-  const has = process.env.FAKE_EXISTING || (process.env.FAKE_EXISTING_LATER && before > 0)
-  const names = ["BROKER_MASTER_KEY", ...(has ? ["PORTONA_WRAPPING_KEY"] : [])]
+  // FAKE_SECRETS on the first list; FAKE_SECRETS_LATER, if set, after it.
+  const later = before > 0 && process.env.FAKE_SECRETS_LATER !== undefined
+  const names = (later ? process.env.FAKE_SECRETS_LATER : process.env.FAKE_SECRETS ?? "").split(",").filter(Boolean)
   console.log("cf 1.0.0")
   console.log(JSON.stringify(names.map((name) => ({ name, type: "secret_text" }))))
 } else if (process.env.FAKE_FAIL_SET) {
@@ -108,6 +65,7 @@ if (argv[2] === "list") {
 `
 
 type Call = { argv: Array<string>; stdin: string; pushed: Array<string> }
+type Deployment = Awaited<ReturnType<typeof deployment>>
 
 // A deployment repository with its recipients committed and pushed.
 const deployment = async (recipients: string | undefined) => {
@@ -134,14 +92,16 @@ const deployment = async (recipients: string | undefined) => {
   return { dir, origin, repo }
 }
 
-const init = async (
-  d: Awaited<ReturnType<typeof deployment>>,
-  args: Array<string> = [],
+// Runs a portona-keys subcommand in the deployment, with the fake cf.
+const run = async (
+  d: Deployment,
+  args: Array<string>,
   env: Record<string, string> = {},
+  stdin?: string,
 ) => {
   const log = join(d.dir, "calls.jsonl")
   await Bun.write(log, "")
-  const proc = Bun.spawn(["bun", bin, "init", "--mode", "staging", ...args], {
+  const proc = Bun.spawn(["bun", bin, ...args], {
     cwd: d.repo,
     env: {
       ...process.env,
@@ -151,6 +111,7 @@ const init = async (
       FAKE_ORIGIN: d.origin,
       ...env,
     },
+    stdin: stdin === undefined ? "ignore" : Bun.file(stdin),
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -179,31 +140,31 @@ const init = async (
     .filter(Boolean)
   return { stdout, stderr, code, calls, pushed }
 }
+const init = (d: Deployment, args: Array<string> = [], env: Record<string, string> = {}) =>
+  run(d, ["init", "--mode", "staging", ...args], env)
 
-const recover = (escrow: string, privateKey: string, check: boolean) =>
+const recover = (escrow: string, identityPath: string, check: boolean) =>
   Bun.spawnSync(["bun", bin, "recover", escrow, ...(check ? ["--check"] : [])], {
-    stdin: Bun.file(privateKey),
+    stdin: Bun.file(identityPath),
     stdout: "pipe",
     stderr: "pipe",
   })
+// Opens an escrow with plain age, as the docs tell a recipient to.
+const ageOpen = (file: string, identityPath: string) =>
+  JSON.parse(
+    sh(["age", "-d", "-i", identityPath], {
+      stdin: sh(["jq", "-r", ".age", file]),
+    }).toString(),
+  ) as Record<string, string>
 
 const isWorkerSet = (call: Call) => call.argv.includes("bulk-edit")
-const keyOf = (call: Call) =>
-  (JSON.parse(call.stdin) as Record<string, { text: string }>).PORTONA_WRAPPING_KEY.text
+const setOf = (call: Call) => JSON.parse(call.stdin) as Record<string, { text: string }>
+const keyOf = (call: Call) => setOf(call).PORTONA_WRAPPING_KEY.text
 // The key id, as the spec defines it: the first 16 hex digits of its SHA-256.
 const idOf = (key: string) =>
   createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 16)
 
-type EscrowFile = {
-  format: string
-  account: string
-  worker: string
-  binding: string
-  key_id: string
-  recipients: Array<{ fingerprint: string; ciphertext: string }>
-}
-
-// Each test spawns git, bun and openssl; under a parallel suite they need more
+// Each test spawns git, bun and age; under a parallel suite they need more
 // than the default 5 s.
 setDefaultTimeout(30_000)
 
@@ -214,6 +175,7 @@ describe("portona-keys", () => {
     expect(code).toBe(0)
     const set = calls.find(isWorkerSet)!
     expect(set.argv).toContain("portona-staging")
+    expect(Object.keys(setOf(set))).toEqual(["PORTONA_WRAPPING_KEY"])
     const key = keyOf(set)
     expect(Buffer.from(key, "base64").length).toBe(32)
     const id = idOf(key)
@@ -223,45 +185,33 @@ describe("portona-keys", () => {
     expect(set.pushed).toEqual([path])
     expect(pushed).toEqual([path])
 
-    // Each recipient's own private key opens it with plain openssl, given
-    // the label that binds it to its account, Worker, binding and key id.
-    const escrow = (await Bun.file(join(d.repo, path)).json()) as EscrowFile
+    // Each recipient's own identity opens it with plain age, to a record
+    // naming where the key belongs.
+    const file = join(d.repo, path)
+    const escrow = (await Bun.file(file).json()) as { key_id: string; age: string }
     expect(escrow.key_id).toBe(id)
-    expect(escrow.recipients.map((r) => r.fingerprint)).toEqual([
-      alice.fingerprint,
-      bob.fingerprint,
-    ])
-    const label = Buffer.from(
-      ["portona-escrow/2", "acct0001", "portona-staging", "PORTONA_WRAPPING_KEY", id].join("\n"),
-    ).toString("hex")
-    for (const [recipient, entry] of [alice, bob].map(
-      (r, i) => [r, escrow.recipients[i]] as const,
-    )) {
-      const opened = sh(
-        [
-          "openssl",
-          "pkeyutl",
-          "-decrypt",
-          "-inkey",
-          recipient.path,
-          "-pkeyopt",
-          "rsa_padding_mode:oaep",
-          "-pkeyopt",
-          "rsa_oaep_md:sha256",
-          "-pkeyopt",
-          "rsa_mgf1_md:sha256",
-          "-pkeyopt",
-          `rsa_oaep_label:${label}`,
-        ],
-        { stdin: Buffer.from(entry.ciphertext, "base64") },
-      )
-      expect(Buffer.from(opened).toString("base64")).toBe(key)
+    for (const r of [alice, bob]) {
+      expect(ageOpen(file, r.path)).toEqual({
+        format: "portona-escrow/3",
+        account: "acct0001",
+        worker: "portona-staging",
+        binding: "PORTONA_WRAPPING_KEY",
+        key_id: id,
+        key,
+      })
     }
+    // Encrypted only to post-quantum recipients: age refuses to open it
+    // otherwise when told post-quantum is required.
+    const pq = Bun.spawnSync(["age", "-d", "-i", alice.path], {
+      stdin: sh(["jq", "-r", ".age", file]),
+      env: { ...process.env, AGE_PQC_REQUIRED: "YES" },
+    })
+    expect(pq.exitCode).toBe(0)
     expect(stdout + stderr + JSON.stringify(escrow)).not.toContain(key)
     for (const call of calls) expect(call.argv.join(" ")).not.toContain(key)
   })
 
-  test("recover opens the escrow with a recipient's private key, and with no other", async () => {
+  test("recover opens the escrow with a recipient's identity, and with no other", async () => {
     const d = await deployment(`${alice.pub}${carol.pub}`)
     const { calls, pushed } = await init(d)
     const key = keyOf(calls.find(isWorkerSet)!)
@@ -279,15 +229,15 @@ describe("portona-keys", () => {
     expect(refused.exitCode).not.toBe(0)
     expect(refused.stderr.toString()).toContain("is not a recipient")
 
-    // Relabelled for another Worker, the ciphertext no longer opens.
+    // Relabelled for another Worker, it's refused, though age still opens it.
     const relabelled = join(d.dir, "relabelled.json")
     await Bun.write(
       relabelled,
       JSON.stringify({ ...(await Bun.file(file).json()), worker: "portona" }),
     )
-    const moved = recover(relabelled, alice.path, true)
+    const moved = recover(relabelled, alice.path, false)
     expect(moved.exitCode).not.toBe(0)
-    expect(moved.stdout.toString()).not.toContain("ok")
+    expect(moved.stdout.toString()).not.toContain(key)
 
     // On a terminal, the key isn't printed.
     const tty = Bun.spawnSync(
@@ -299,39 +249,17 @@ describe("portona-keys", () => {
     expect(tty.stdout.toString()).not.toContain(key)
   })
 
-  test("recover still opens a v0.6.1 escrow, which has no label", async () => {
-    const raw = crypto.getRandomValues(new Uint8Array(32))
-    const key = Buffer.from(raw).toString("base64")
-    const file = join(scratch, "v061.json")
-    await Bun.write(
-      file,
-      JSON.stringify({
-        format: "portona-escrow/1",
-        worker: "portona-staging",
-        binding: "PORTONA_WRAPPING_KEY",
-        key_id: idOf(key),
-        created_at: "2026-11-30T08:57:53.156Z",
-        recipients: await escrowTo(await parseRecipients(alice.pub), raw, undefined),
-      }),
-    )
-    const piped = recover(file, alice.path, false)
-    expect(piped.stdout.toString()).toBe(key)
-  })
-
-  test("never sets the Worker secret when a recipient can't receive the key", async () => {
-    const [weak, near, ed] = await Promise.all([
-      keyPair("weak", "rsa", 2048),
-      // ssh-keygen makes a 3070-bit key for -b 3071: just under the minimum.
-      keyPair("near", "rsa", 3071),
-      keyPair("ed", "ed25519"),
-    ])
+  test("never sets the Worker secret when a recipient isn't post-quantum or the list is wrong", async () => {
+    const classic = identity("classic", false)
+    const ssh = join(scratch, "ssh")
+    sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", ssh])
     const runs = await Promise.all(
       (
         [
-          [`${alice.pub}${weak.pub}`, []],
-          [`${alice.pub}${near.pub}`, []],
-          [`${alice.pub}${ed.pub}`, []],
-          [`${bob.pub}${padded}`, []],
+          [`${alice.pub}${classic.pub}`, []],
+          [`${alice.pub}${await Bun.file(`${ssh}.pub`).text()}`, []],
+          // A truncated post-quantum recipient.
+          [`${alice.pub}${bob.recipient.slice(0, -10)}\n`, []],
           [`${alice.pub}${alice.pub}`, []],
           [alice.pub, []],
           ["# nobody\n", ["--single-recipient"]],
@@ -366,13 +294,64 @@ describe("portona-keys", () => {
       [dirty, {}],
       [ahead, {}],
       [rejected, {}],
-      [await deployment(team), { FAKE_EXISTING: "1" }],
+      [await deployment(team), { FAKE_SECRETS: "PORTONA_WRAPPING_KEY" }],
       // Another init set a key after this one pushed its escrow.
-      [await deployment(team), { FAKE_EXISTING_LATER: "1" }],
+      [await deployment(team), { FAKE_SECRETS_LATER: "PORTONA_WRAPPING_KEY" }],
     ] as const) {
       const { code, calls } = await init(d, [], env)
       expect(code).not.toBe(0)
       expect(calls.some(isWorkerSet)).toBe(false)
+    }
+  })
+
+  test("rotate escrows the new key first, then sets it with the current key as the previous one", async () => {
+    const d = await deployment(team)
+    const first = await init(d)
+    const current = keyOf(first.calls.find(isWorkerSet)!)
+    const from = join(d.repo, first.pushed[0])
+    sh(["git", "pull", "--quiet"], { cwd: d.repo })
+
+    const live = { FAKE_SECRETS: "PORTONA_WRAPPING_KEY" }
+    const { code, stdout, stderr, calls, pushed } = await run(
+      d,
+      ["rotate", "--mode", "staging", from],
+      live,
+      bob.path,
+    )
+    expect(code).toBe(0)
+    const set = calls.find(isWorkerSet)!
+    const next = setOf(set)
+    expect(next.PORTONA_WRAPPING_KEY_PREVIOUS.text).toBe(current)
+    const key = next.PORTONA_WRAPPING_KEY.text
+    expect(key).not.toBe(current)
+    const path = `keys/portona-staging-wrapping-${idOf(key)}.json`
+    expect(set.pushed).toContain(path)
+    expect(pushed).toEqual([...first.pushed, path].sort())
+    expect(ageOpen(join(d.repo, path), alice.path).key).toBe(key)
+    for (const k of [key, current]) {
+      expect(stdout + stderr).not.toContain(k)
+      for (const call of calls) expect(call.argv.join(" ")).not.toContain(k)
+    }
+
+    // Not mid-rotation, not without a key, not from another Worker's escrow,
+    // and not without a recipient's identity.
+    const other = join(d.dir, "other.json")
+    await Bun.write(other, JSON.stringify({ ...(await Bun.file(from).json()), worker: "portona" }))
+    sh(["git", "pull", "--quiet"], { cwd: d.repo })
+    for (const [file, env, id] of [
+      [from, { FAKE_SECRETS: "PORTONA_WRAPPING_KEY,PORTONA_WRAPPING_KEY_PREVIOUS" }, bob.path],
+      [from, {}, bob.path],
+      [
+        from,
+        { FAKE_SECRETS_LATER: "PORTONA_WRAPPING_KEY,PORTONA_WRAPPING_KEY_PREVIOUS" },
+        bob.path,
+      ],
+      [other, live, bob.path],
+      [from, live, stranger.path],
+    ] as const) {
+      const refused = await run(d, ["rotate", "--mode", "staging", file], env, id)
+      expect(refused.code).not.toBe(0)
+      expect(refused.calls.some(isWorkerSet)).toBe(false)
     }
   })
 

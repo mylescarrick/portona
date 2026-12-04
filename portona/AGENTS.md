@@ -22,11 +22,10 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 ## Toolchain notes
 
 - Use the `cf` CLI and `cloudflare.config.ts`. Never add Wrangler or a `wrangler.jsonc`.
-- This package is the generic engine. Deployments, with their policies, account IDs and names,
-  live in separate repositories that run `bin/portona-assemble.ts` on a release built by
-  `bun run build:release`. Never add deployment-specific values here.
-- The engine's own build has no modes; `portona-assemble --mode` is where a deployment's modes take
-  effect.
+- This package is the generic engine. Deployments, with their access configuration, account IDs
+  and names, live in separate repositories that declare their stages with `portona/stack` around a
+  release built by `bun run build:release`. Never add deployment-specific values here.
+- The engine's own build has no modes; a deployment's stages are where they take effect.
 - `cf d1 migrations apply` accepts only database IDs, also with `--local`.
 - `portona-keys`, `portona-restore` and `portona-ledger` are `effect/cli` commands run through
   `main` in `bin/cli.ts`, which keeps their contract: usage errors exit 64 with help on stderr, and
@@ -87,10 +86,12 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
   daily cron skips every task.
 - The daily cron (`scheduled` in `src/server.ts`) backs up to R2 and prunes; `src/backup.ts` owns
   the backup format and `bin/portona-restore.ts` turns a backup into a `cf d1 query --batch` file.
-  The backup is one snapshot (format 2), read in one batch: the ledger, `secrets`, `data_keys`,
-  `secrets_v2` and federations. A restore reads formats 1 and 2, and keeps each older format's
-  frozen fixture in `test/fixtures`. It never restores a data key or copy of a retired environment
-  ID, and restores a copy only beside the exact data key it was encrypted with.
+  The backup is one snapshot (format 3), read in one batch: the ledger, `data_keys`, `secrets` and
+  federations. A restore reads format 3 only; v0.7.0 started afresh. It never restores a data key
+  or secret of a retired environment ID, restores a secret only beside the exact data key it was
+  encrypted with, and makes a restored data key `decrypt_only` when the environment already has an
+  active one. When a later release changes the format, keep reading format 3 and freeze a fixture
+  of it in `test/fixtures`.
 
 ## Tests
 
@@ -100,48 +101,53 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 
 ## Access
 
-`src/config.ts` defines the schema deployments write against: environments and grants in the
-`PORTONA_ACCESS` binding, and the older one-grant-per-bundle `PORTONA_POLICIES`; `src/policies.ts`
-merges both and decides each request (`allowedBy`). Decode both strictly
+`src/config.ts` defines the schema deployments write against: environments, each with an ID, and
+grants in the `PORTONA_ACCESS` binding; `src/policies.ts` loads it and decides each request
+(`allowedBy`). Decode it strictly
 (`onExcessProperty: "error"`) so a misspelt claim or field fails instead of being dropped. Never
 match on `email` or `workspace_id` claims. Grants only ever add access: never let one grant narrow
 or veto another, and check every requested name before decrypting anything.
 
-Secrets and federations are stored by environment name, so every exchange or admin change of an
-environment with an ID first checks it against the environment ledger (`recordEnvironment` in
+Secrets and federations are stored by environment name, so every exchange or admin change first
+checks the environment against the environment ledger (`recordEnvironment` in
 `src/ledger.ts`), after the token or admin is verified. A conflict is refused, never repaired: only
 `portona-ledger retire` changes a name's ID.
 
 ## Keys
 
-`bin/portona-keys.ts` creates the wrapping key (`PORTONA_WRAPPING_KEY`): from a clean checkout at
-`origin/main`, it encrypts the key to every RSA public key in that branch's `portona-recipients.pub`
-(`src/escrow.ts`, RSA-OAEP with SHA-256 and a label binding account, Worker, binding and key id),
-commits and pushes that escrow to `keys/`, checks origin holds it, and only then sets the Worker
-secret. It needs no password manager, so an agent with a cf login and push access can run it. Keys
-travel to `cf` on stdin, never as arguments, are never printed, and cf's output is never relayed.
-Never let a key reach a Worker before origin holds its escrow, never overwrite or delete an escrow,
-and never replace an existing wrapping key. `portona-keys recover` opens an escrow with one
-recipient's private key, and reads format 1 (v0.6.1) as well as 2. The docs page
-`wrapping-key-escrow.mdx` describes the whole flow, with its diagram
-(`site/src/components/EscrowDiagram.astro`); change it with the code.
+One key chain: `PORTONA_WRAPPING_KEY` (a Worker secret) wraps each environment's data keys
+(`data_keys`), and each secret is encrypted under its environment's active data key, all
+AES-256-GCM with authenticated data binding audience, environment ID, version and key ids
+(`src/crypto.ts`, `src/store.ts`). A data key is created only for an ID the ledger holds live. One
+data key per environment is `active`; `POST /admin/api/rotate` makes a new one and re-encrypts the
+environment's secrets onto it, and `POST /admin/api/rewrap` re-wraps every data key under the
+current wrapping key while `PORTONA_WRAPPING_KEY_PREVIOUS` is set. Neither may overwrite a newer
+write.
 
-With a wrapping key bound, admin writes to an environment with an ID also write `secrets_v2` under
-the environment's data key, in the same batch and only if the `secrets` write applied. Until the M3
-cutover, `secrets` stays complete, so any earlier release can be redeployed.
+`bin/portona-keys.ts` creates (`init`), rotates (`rotate`) and recovers (`recover`) the wrapping
+key. From a clean checkout at `origin/main`, it encrypts the key with age (`age-encryption`, in
+process) to every `age1pq1` post-quantum recipient in that branch's `portona-recipients.pub`
+(`src/escrow.ts`, format `portona-escrow/3`; the encrypted record binds account, Worker, binding
+and key id, and `recover` checks it), commits and pushes that escrow to `keys/`, checks origin
+holds it, and only then sets the Worker secret. Never accept a recipient that isn't post-quantum.
+It needs no password manager, so an agent with a cf login and push access can run it. Keys travel
+to `cf` on stdin, never as arguments, are never printed, and cf's output is never relayed. Never
+let a key reach a Worker before origin holds its escrow, never overwrite or delete an escrow, and
+never replace a wrapping key except through `rotate`, which keeps the old one as
+`PORTONA_WRAPPING_KEY_PREVIOUS`. Tests open escrows with the real `age` binary, pinned by hash in
+`.agents/setup` and CI. The docs pages `wrapping-key-escrow.mdx` and `rotating-keys.md` describe
+the flows, with the escrow diagram (`site/src/components/EscrowDiagram.astro`); change them with
+the code.
 
-The backfill (`src/backfill.ts`, `POST /admin/api/backfill`) copies `secrets` rows of configured
-environments the ledger holds, with a compare-and-swap on version and IV, and quarantines every
-other row, never adopting it. Once all of an environment's rows have a current copy it sets
-`environments.data_key_reads_at`, and exchanges then read a copy only while its version and
-`legacy_iv` match the `secrets` row (`loadBundle`). Exchanges load the wrapping key only to read
-copies: if it fails to load, or a copy fails to decrypt, they read the `secrets` row instead.
+Issuer tokens and Access tokens are verified against `SIGNATURE_ALGORITHMS` in `src/token.ts`
+(RS256 and ML-DSA). ML-DSA needs the `webcrypto_modern_algorithms` compatibility flag; keep it in
+`cloudflare.config.ts`.
 
-`GET /admin/api/verify` (`src/verify.ts`) decrypts every `secrets` row and its copy inside the
-Worker and reports, per row, whether each decrypts and whether they agree, with an HMAC digest
-under a key derived from the wrapping key in place of the value. Digests don't depend on the master
-key, so restore drills compare them across a rotation, a restore or a Time Travel rollback. Never
-replace the HMAC with a plain hash: values can be short enough to guess.
+`GET /admin/api/verify` (`src/verify.ts`) decrypts every secret inside the Worker and reports, per
+row, whether it decrypts, with an HMAC digest under a key derived from the wrapping key in place of
+the value. Digests don't depend on the data keys, so restore drills compare them across a data-key
+rotation, a restore or a Time Travel rollback; a wrapping-key rotation changes them. Never replace
+the HMAC with a plain hash: values can be short enough to guess.
 
 ## Stack
 
@@ -150,12 +156,12 @@ Alchemy (`alchemy` and `@alchemy.run/cloudflare`, exact-pinned devDependencies a
 It deploys the release's `dist/worker` with `bundle: false`, so what deploys is what release smoke
 ran. Keep its rules:
 
-- Never declare a key. `BROKER_MASTER_KEY` and `PORTONA_WRAPPING_KEY` are set outside any deploy
-  tool, so they never reach its state.
-- The Worker (which holds the keys), D1 and R2 are `protect`ed.
+- Never declare a key. `PORTONA_WRAPPING_KEY` and `PORTONA_WRAPPING_KEY_PREVIOUS` are set by
+  `portona-keys`, outside any deploy tool, so they never reach its state.
+- The Worker (which holds the wrapping key), D1 and R2 are `protect`ed.
 - Access covers `<host>/admin` only; never set the Worker's own `access` prop, which gates every
   path.
-- Decode `access`, `policies` and `admin` as strictly as the Worker does, before declaring anything.
+- Decode `access` and `admin` as strictly as the Worker does, before declaring anything.
 
 `test/stack.test.ts` checks what it declares without planning: a plan calls the Cloudflare API even
 for new resources, so never run `alchemy plan` or `deploy` without the user's approval and a

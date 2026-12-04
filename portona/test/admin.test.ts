@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { Effect, Layer } from "effect"
 import {
   createLocalJWKSet,
@@ -11,9 +12,7 @@ import {
 import { AccessJwks } from "../src/access"
 import { handleAdmin } from "../src/admin"
 import type { AdminConfig } from "../src/config"
-import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setSecret } from "../src/store"
-import { TEST_ACCESS, TEST_POLICIES } from "./issuer"
+import { seed, TEST_ACCESS } from "./issuer"
 import { capturingLogs } from "./logs"
 import { startMiniflare } from "./miniflare"
 
@@ -50,7 +49,12 @@ const accessToken = (overrides: JWTPayload = {}, key = accessKey) => {
 }
 
 const { db } = await startMiniflare()
-const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const WRAPPING_KEY_ID = createHash("sha256")
+  .update(Buffer.from(wrappingKey, "base64"))
+  .digest("hex")
+  .slice(0, 16)
+const SEVENS = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
 const ADMIN_CONFIG = {
   teamDomain: TEAM,
   audience: ACCESS_AUD,
@@ -59,25 +63,12 @@ const ADMIN_CONFIG = {
 const env = {
   DB: db,
   BROKER_AUDIENCE: "urn:portona:test",
-  BROKER_MASTER_KEY: masterKey,
-  PORTONA_POLICIES: TEST_POLICIES,
+  PORTONA_WRAPPING_KEY: wrappingKey,
   PORTONA_ACCESS: TEST_ACCESS,
   PORTONA_ADMIN: ADMIN_CONFIG,
 } as unknown as Env
 
-await Effect.runPromise(
-  setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }).pipe(
-    Effect.provide(
-      Layer.merge(
-        Layer.succeed(Db, db),
-        Layer.effect(
-          MasterKeys,
-          Effect.map(importMasterKey(masterKey), (current) => ({ current })),
-        ),
-      ),
-    ),
-  ),
-)
+await seed(db, wrappingKey, [["acme/sync", "EMDASH_TOKEN", "emdash-1"]], "urn:portona:test")
 
 type Call = {
   path?: string
@@ -204,7 +195,9 @@ describe("admin access", () => {
 describe("admin API", () => {
   const secretRow = (name: string) =>
     db
-      .prepare("select version, updated_by from secrets where bundle = 'acme/sync' and name = ?")
+      .prepare(
+        "select version, updated_by from secrets where environment_id = 'env_acmesync' and name = ?",
+      )
       .bind(name)
       .first()
 
@@ -221,11 +214,10 @@ describe("admin API", () => {
     ])
     expect(bundles[1]).toEqual({
       bundle: "acme/sync",
-      environment: { id: null, protected: false },
-      dataKeyReads: false,
-      grants: [
-        expect.objectContaining({ id: "policy:acme/sync", principal: TEST_POLICIES["acme/sync"] }),
-      ],
+      environment: { id: "env_acmesync", protected: false },
+      ledger: null,
+      dataKeyVersion: 1,
+      grants: [expect.objectContaining({ id: "amp-sync" })],
       // Other tests add secrets to acme/sync, so check only the seeded one.
       secrets: expect.arrayContaining([
         expect.objectContaining({
@@ -235,7 +227,8 @@ describe("admin API", () => {
           owner: null,
           expires_at: null,
           notes: null,
-          data_keyed: false,
+          data_key_version: 1,
+          wrapping_key_id: WRAPPING_KEY_ID,
         }),
       ]) as unknown,
       federations: [],
@@ -347,7 +340,7 @@ describe("admin API", () => {
     })
   })
 
-  test("refuses a bundle outside the policies, an invalid name and an oversized value", async () => {
+  test("refuses an environment that isn't configured, an invalid name and an oversized value", async () => {
     const set = (body: unknown) => call({ path: "/admin/api/set", body })
     expect(await set({ bundle: "acme/other", name: "X", value: "v" })).toEqual({
       status: 400,
@@ -375,7 +368,9 @@ describe("admin API", () => {
     })
     expect(set).toEqual({ status: 409, text: '{"error":"environment_mismatch"}' })
     const written = await db
-      .prepare("select count(*) as n from secrets where bundle = 'webapp/preview'")
+      .prepare(
+        "select count(*) as n from secrets where environment_id in ('env_webapppreview1', 'env_previewold1')",
+      )
       .first<{ n: number }>()
     expect(written!.n).toBe(0)
 
@@ -388,45 +383,96 @@ describe("admin API", () => {
     })
   })
 
-  test("reports the wrapping key by id, and refuses one that is a master key", async () => {
-    const listed = async (wrapping?: string) => {
-      const { status, text } = await call({
-        env: { ...env, PORTONA_WRAPPING_KEY: wrapping } as Env,
-      })
-      return {
-        status,
-        wrappingKeyId:
-          status === 200
-            ? (JSON.parse(text) as { wrappingKeyId: string | null }).wrappingKeyId
-            : undefined,
-      }
+  test("reports the wrapping key by id, and fails closed without a usable one", async () => {
+    const listed = async (keys: Record<string, string | undefined>) => {
+      const { status, text } = await call({ env: { ...env, ...keys } })
+      return status === 200
+        ? (JSON.parse(text) as { wrappingKeyId: string; previousWrappingKeyId: string | null })
+        : status
     }
-    expect(await listed()).toEqual({ status: 200, wrappingKeyId: null })
-    // 32 bytes of 0x07; the id is the first 16 hex digits of their SHA-256.
-    expect(await listed("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")).toEqual({
-      status: 200,
-      wrappingKeyId: "4bb06f8e4e3a7715",
+    expect(await listed({})).toMatchObject({
+      wrappingKeyId: WRAPPING_KEY_ID,
+      previousWrappingKeyId: null,
     })
-    expect((await listed(masterKey)).status).toBe(500)
+    // 32 bytes of 0x07; the id is the first 16 hex digits of their SHA-256.
+    expect(await listed({ PORTONA_WRAPPING_KEY_PREVIOUS: SEVENS })).toMatchObject({
+      wrappingKeyId: WRAPPING_KEY_ID,
+      previousWrappingKeyId: "4bb06f8e4e3a7715",
+    })
+    expect(await listed({ PORTONA_WRAPPING_KEY: undefined })).toBe(500)
+    expect(await listed({ PORTONA_WRAPPING_KEY: SEVENS.slice(0, 24) })).toBe(500)
   })
 
-  test("with a wrapping key, a secret set in an environment with an ID is also stored under its data key", async () => {
-    const wrapped = {
-      ...env,
-      PORTONA_WRAPPING_KEY: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-    } as Env
-    const set = await call({
-      path: "/admin/api/set",
-      body: { bundle: "webapp/staging", name: "DUAL_TOKEN", value: "v" },
-      env: wrapped,
+  test("rotates an environment's data key, keeping every secret readable", async () => {
+    const set = (name: string, value: string) =>
+      call({ path: "/admin/api/set", body: { bundle: "webapp/staging", name, value } })
+    await set("ROTATED_A", "a")
+    await set("ROTATED_B", "b")
+    const before = await call({ path: "/admin/api/verify" })
+    const rotate = await call({ path: "/admin/api/rotate", body: { bundle: "webapp/staging" } })
+    expect(rotate.status).toBe(200)
+    const result = JSON.parse(rotate.text) as { version: number; remaining: number }
+    expect(result.remaining).toBe(0)
+    const { bundles } = JSON.parse((await call({})).text) as {
+      bundles: Array<{
+        bundle: string
+        dataKeyVersion: number
+        secrets: Array<{ data_key_version: number }>
+      }>
+    }
+    const staging = bundles.find((b) => b.bundle === "webapp/staging")!
+    expect(staging.dataKeyVersion).toBe(result.version)
+    expect(staging.secrets.every((s) => s.data_key_version === result.version)).toBe(true)
+    // Same values: the digests don't change.
+    const digests = (text: string) =>
+      (JSON.parse(text) as { rows: Array<{ name: string; digest: string }> }).rows
+        .filter((r) => r.name.startsWith("ROTATED_"))
+        .map((r) => r.digest)
+    expect(digests((await call({ path: "/admin/api/verify" })).text)).toEqual(digests(before.text))
+    expect(await call({ path: "/admin/api/rotate", body: { bundle: "acme/other" } })).toEqual({
+      status: 400,
+      text: '{"error":"unknown_bundle"}',
     })
-    expect(set.status).toBe(200)
-    const copy = await db
-      .prepare(
-        "select version from secrets_v2 where environment_id = 'env_webappstaging1' and name = 'DUAL_TOKEN'",
+  })
+
+  test("re-wraps every data key with a new wrapping key, and back again", async () => {
+    const path = "/admin/api/rewrap"
+    expect(await call({ path, body: {} })).toEqual({
+      status: 409,
+      text: '{"error":"no_previous_wrapping_key"}',
+    })
+    const rotated = {
+      ...env,
+      PORTONA_WRAPPING_KEY: SEVENS,
+      PORTONA_WRAPPING_KEY_PREVIOUS: wrappingKey,
+    } as unknown as Env
+    const back = {
+      ...env,
+      PORTONA_WRAPPING_KEY_PREVIOUS: SEVENS,
+    } as unknown as Env
+    try {
+      const forward = await call({ path, body: {}, env: rotated })
+      expect(forward.status).toBe(200)
+      expect(JSON.parse(forward.text)).toMatchObject({ remaining: 0 })
+      // With the new key alone, every secret still decrypts.
+      const sevensOnly = { ...env, PORTONA_WRAPPING_KEY: SEVENS }
+      const verified = JSON.parse(
+        (await call({ path: "/admin/api/verify", env: sevensOnly })).text,
+      ) as {
+        summary: { rows: number; undecryptable: number }
+        rows: Array<{ wrapping_key_id: string }>
+      }
+      expect(verified.summary.rows).toBeGreaterThan(0)
+      expect(verified.summary.undecryptable).toBe(0)
+      expect(new Set(verified.rows.map((r) => r.wrapping_key_id))).toEqual(
+        new Set(["4bb06f8e4e3a7715"]),
       )
-      .first<{ version: number }>()
-    expect(copy).toEqual({ version: 1 })
+    } finally {
+      // Other tests use the original key.
+      expect(JSON.parse((await call({ path, body: {}, env: back })).text)).toMatchObject({
+        remaining: 0,
+      })
+    }
   })
 
   test("deletes a secret once; deleting a missing one is a 404 with no audit row", async () => {
@@ -450,7 +496,7 @@ describe("admin API", () => {
       text: '{"error":"maintenance"}',
     })
     expect(await secretRow("PAUSED")).toBeNull()
-    for (const path of ["/admin/api/delete", "/admin/api/reencrypt", "/admin/api/backfill"]) {
+    for (const path of ["/admin/api/delete", "/admin/api/rotate", "/admin/api/rewrap"]) {
       expect((await call({ path, body, env: maintenance })).status).toBe(503)
     }
     const read = await call({ env: maintenance })
@@ -458,47 +504,19 @@ describe("admin API", () => {
     expect(JSON.parse(read.text)).toMatchObject({ maintenance: true })
   })
 
-  test("verify needs the wrapping key, answers in maintenance, and shows digests, never values", async () => {
-    const path = "/admin/api/verify"
-    expect(await call({ path })).toEqual({ status: 409, text: '{"error":"no_wrapping_key"}' })
-    const wrapped = {
-      ...env,
-      PORTONA_MAINTENANCE: "on",
-      PORTONA_WRAPPING_KEY: btoa(
-        String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))),
-      ),
-    } as unknown as Env
-    const { status, text } = await call({ path, env: wrapped })
+  test("verify answers in maintenance, and shows digests, never values", async () => {
+    const maintenance = { ...env, PORTONA_MAINTENANCE: "on" } as unknown as Env
+    const { status, text } = await call({ path: "/admin/api/verify", env: maintenance })
     expect(status).toBe(200)
     expect(text).not.toContain("emdash-1")
     const { rows } = JSON.parse(text) as {
-      rows: Array<{ bundle: string; name: string; row: string }>
+      rows: Array<{ bundle: string; name: string; state: string; digest: string }>
     }
     expect(rows.find((r) => r.name === "EMDASH_TOKEN")).toMatchObject({
       bundle: "acme/sync",
-      row: "ok",
+      state: "ok",
+      digest: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown,
     })
-  })
-
-  test("the backfill runs only with the wrapping key, and quarantines bundles without an ID", async () => {
-    const path = "/admin/api/backfill"
-    expect(await call({ path, body: {} })).toEqual({
-      status: 409,
-      text: '{"error":"no_wrapping_key"}',
-    })
-    const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
-    // No environments with IDs, so the pass records none in the ledger that
-    // other tests set up themselves.
-    const wrapped = {
-      ...env,
-      PORTONA_WRAPPING_KEY: wrappingKey,
-      PORTONA_ACCESS: { environments: {}, grants: {} },
-    } as unknown as Env
-    const { status, text } = await call({ path, body: {}, env: wrapped })
-    expect(status).toBe(200)
-    expect(text).not.toContain("emdash-1")
-    const { quarantined } = JSON.parse(text) as { quarantined: Array<{ bundle: string }> }
-    expect(quarantined.map((q) => q.bundle)).toContain("acme/sync")
   })
 
   test("a submitted value never reaches the logs or an error response, even when the write fails", async () => {

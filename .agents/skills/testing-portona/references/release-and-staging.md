@@ -13,11 +13,11 @@ bun scripts/release-smoke.ts portona-<version>.tgz
 The script tests what a deployment will receive:
 
 1. It installs the tarball into a scratch deployment (network needed for `cf`).
-2. It assembles each mode of a synthetic `cloudflare.config.ts` with `portona-assemble`.
-3. It checks the bindings, compatibility date and assets each mode should get.
-4. It loads one mode's assembled Worker into Miniflare, with its own bindings, and checks `/healthz` and one exchange.
+2. It checks the files the release ships: migrations, the prebuilt Worker with its compatibility flags (including `webcrypto_modern_algorithms`), and the bins.
+3. It declares a stage with `portona/stack` and checks what it would deploy, without planning.
+4. It runs the prebuilt Worker in Miniflare with the bindings the stack declares, and checks `/healthz` and exchanges.
 
-It doesn't repeat the policy decoder's invalid-input cases; `test/config.test.ts` owns those. When `portona-assemble` or the files the release ships change, update the script in the same commit.
+It doesn't repeat the access decoder's invalid-input cases; `test/config.test.ts` owns those. When `portona/stack` or the files the release ships change, update the script in the same commit.
 
 ## Migrations and recovery
 
@@ -29,7 +29,7 @@ A new migration needs one **populated upgrade** test:
 4. Show that the current code still grants the secret and refuses the replay.
 5. If rollback is supported, show that the previous release's reads and writes still work on the new schema.
 
-A change to the backup format or schema also needs a **frozen backup**: a backup file written by the previous release, kept as a fixture, which restores into the current schema and decrypts. Today's writer and reader passing together can't show they still handle older backups.
+A change to the backup format or schema also needs a **frozen backup**: a backup file written by the previous release, kept as a fixture, which restores into the current schema and decrypts. Today's writer and reader passing together can't show they still handle older backups. v0.7.0 started afresh with backup format 3, so the first such change after it freezes a format 3 fixture.
 
 ## Staging
 

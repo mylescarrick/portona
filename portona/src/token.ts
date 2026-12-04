@@ -6,6 +6,13 @@ import { JwksUnavailable, Refused } from "./refusal"
 // an issuer nor loosen these: its policies only say which claims must match.
 export const AMP_ISSUER = "https://ampcode.com/api/workload-identity"
 export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+// The signature algorithms Portona verifies, for every issuer and for Access:
+// RS256, which they all sign with today, and ML-DSA (FIPS 204), so an issuer
+// that adds post-quantum keys to its JWKS is accepted without a release. A
+// token's alg must also match its key's type, so listing ML-DSA accepts
+// nothing until an issuer publishes an ML-DSA key. workerd verifies ML-DSA
+// only with the webcrypto_modern_algorithms compatibility flag.
+export const SIGNATURE_ALGORITHMS = ["RS256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
 export const ISSUERS = {
   amp: { iss: AMP_ISSUER, jwks: `${AMP_ISSUER}/jwks.json` },
   "github-actions": { iss: GITHUB_ISSUER, jwks: `${GITHUB_ISSUER}/.well-known/jwks` },
@@ -67,7 +74,7 @@ export const verifyToken = Effect.fnUntraced(function* (token: string, audience:
   const { payload } = yield* Effect.tryPromise({
     try: () =>
       jwtVerify(token, getKey, {
-        algorithms: ["RS256"],
+        algorithms: SIGNATURE_ALGORITHMS,
         issuer: ISSUERS[issuer].iss,
         audience,
         clockTolerance: CLOCK_SKEW_SECONDS,

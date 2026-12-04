@@ -2,26 +2,30 @@ import { describe, expect } from "bun:test"
 import { Clock, Effect, Layer } from "effect"
 import { restoreBatch, type Backup } from "../src/backup"
 import type { Access as AccessJson } from "../src/config"
-import { importMasterKey, MasterKeys } from "../src/crypto"
+import { importWrappingKey, Wrapping } from "../src/crypto"
 import { exchange } from "../src/exchange"
-import { recordConfigured, retireBatch } from "../src/ledger"
+import { recordConfigured, recordEnvironment, retireBatch } from "../src/ledger"
 import { Access, loadAccess } from "../src/policies"
 import { Db, setSecret } from "../src/store"
 import { effect } from "./effect"
-import { AUDIENCE, sign, TEST_POLICIES, TestJwks, validClaims } from "./issuer"
+import { AUDIENCE, sign, TEST_ACCESS, TestJwks, validClaims } from "./issuer"
 import { startMiniflare } from "./miniflare"
 
-// The environment ledger keeps a name's secrets from reaching another
-// environment while secrets are still stored by name (src/ledger.ts).
+// The environment ledger keeps one environment's secrets from reaching
+// another when a configuration renames or recreates it (src/ledger.ts).
 // Each test uses its own environment names, since the ledger is this file's
 // shared state.
 
 const { db } = await startMiniflare()
-const masterKey = await Effect.runPromise(
-  importMasterKey(btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))),
+const wrappingKey = await Effect.runPromise(
+  importWrappingKey(
+    btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))),
+    AUDIENCE,
+  ),
 )
+const keys = Layer.merge(Layer.succeed(Db, db), Layer.succeed(Wrapping, { current: wrappingKey }))
 
-const amp = TEST_POLICIES["acme/sync"]
+const amp = TEST_ACCESS.grants["amp-sync"].principal
 // A configuration with these environments, each granted whole to Amp's test
 // principal.
 const accessOf = (environments: Record<string, string>) =>
@@ -36,12 +40,7 @@ const accessOf = (environments: Record<string, string>) =>
   }) satisfies AccessJson
 
 const layerFor = (environments: Record<string, string>) =>
-  Layer.mergeAll(
-    Layer.succeed(Db, db),
-    Layer.succeed(MasterKeys, { current: masterKey }),
-    Layer.effect(Access, loadAccess(undefined, accessOf(environments))),
-    TestJwks,
-  )
+  Layer.mergeAll(keys, Layer.effect(Access, loadAccess(accessOf(environments))), TestJwks)
 
 const fetchAs = (environments: Record<string, string>, environment: string) =>
   Effect.gen(function* () {
@@ -58,12 +57,13 @@ const refusedAs = (environments: Record<string, string>, environment: string, ki
     expect(error).toMatchObject({ _tag: "Refused", reason: "environment_mismatch", detail: kind })
   })
 
-const seed = (bundle: string, name: string, value: string) =>
-  setSecret({ bundle, name, value, actor: "seed" }).pipe(
-    Effect.provide(
-      Layer.merge(Layer.succeed(Db, db), Layer.succeed(MasterKeys, { current: masterKey })),
-    ),
-  )
+// Stores a secret in an environment, recording it in the ledger first, as
+// the admin pages and the first exchange do.
+const seed = (bundle: string, id: string, name: string, value: string) =>
+  Effect.andThen(
+    recordEnvironment(id, bundle),
+    setSecret({ bundle, environment_id: id, name, value, actor: "seed" }),
+  ).pipe(Effect.provide(keys))
 
 const runBatch = (batch: ReadonlyArray<{ sql: string; params: ReadonlyArray<string> }>) =>
   Effect.tryPromise(() => db.batch(batch.map((q) => db.prepare(q.sql).bind(...q.params))))
@@ -82,7 +82,7 @@ describe("the environment ledger", () => {
     "refuses a configuration that renames an environment, keeping its ID",
     () =>
       Effect.gen(function* () {
-        yield* seed("ren/old", "TOKEN", "old-name-secret")
+        yield* seed("ren/old", "env_renamed001", "TOKEN", "old-name-secret")
         yield* fetchAs({ "ren/old": "env_renamed001" }, "ren/old")
         // The new name has no secrets of its own; a mismatch must not be
         // mistaken for an empty environment either.
@@ -95,7 +95,7 @@ describe("the environment ledger", () => {
     "refuses a configuration that recreates a name under a new ID, so the old secrets stay put",
     () =>
       Effect.gen(function* () {
-        yield* seed("rec/app", "TOKEN", "first-environment-secret")
+        yield* seed("rec/app", "env_recreate01", "TOKEN", "first-environment-secret")
         const first = yield* fetchAs({ "rec/app": "env_recreate01" }, "rec/app")
         expect(first.secrets).toEqual({ TOKEN: "first-environment-secret" })
         yield* refusedAs({ "rec/app": "env_recreate02" }, "rec/app", "recreated")
@@ -126,7 +126,7 @@ describe("the environment ledger", () => {
     "after retiring, the name serves its new ID without the old secrets, and the old ID never returns",
     () =>
       Effect.gen(function* () {
-        yield* seed("ret/app", "OLD_TOKEN", "retired-secret")
+        yield* seed("ret/app", "env_retire0001", "OLD_TOKEN", "retired-secret")
         yield* fetchAs({ "ret/app": "env_retire0001" }, "ret/app")
         const now = new Date(yield* Clock.currentTimeMillis).toISOString()
         yield* runBatch(retireBatch("ret/app", now, "ops@example.com"))
@@ -137,14 +137,15 @@ describe("the environment ledger", () => {
         const audit = yield* Effect.promise(() =>
           db
             .prepare(
-              "select actor, names, outcome from audit where action = 'retire' and bundle = 'ret/app'",
+              "select actor, names, outcome, environment_id from audit where action = 'retire' and bundle = 'ret/app'",
             )
             .first(),
         )
         expect(audit).toEqual({
           actor: "ops@example.com",
           names: '["OLD_TOKEN"]',
-          outcome: "ok:env_retire0001",
+          outcome: "ok",
+          environment_id: "env_retire0001",
         })
       }),
     Layer.empty,
@@ -154,56 +155,54 @@ describe("the environment ledger", () => {
     "retiring a name the ledger doesn't hold live fails and changes nothing",
     () =>
       Effect.gen(function* () {
-        yield* seed("ghost/app", "KEEP", "kept")
+        yield* seed("ghost/app", "env_ghost00001", "KEEP", "kept")
         const result = yield* Effect.exit(
-          runBatch(retireBatch("ghost/app", "2026-12-01T00:00:00Z", "ops")),
+          runBatch(retireBatch("ghost/other", "2026-12-01T00:00:00Z", "ops")),
         )
         expect(result._tag).toBe("Failure")
         const kept = yield* Effect.promise(() =>
           db
-            .prepare("select count(*) as n from secrets where bundle = 'ghost/app'")
-            .first<{ n: number }>(),
+            .prepare(
+              `select (select count(*) from secrets where environment_id = 'env_ghost00001') as secrets,
+                      (select count(*) from data_keys where environment_id = 'env_ghost00001') as keys,
+                      (select count(*) from audit where action = 'retire' and bundle = 'ghost/other') as audits`,
+            )
+            .first(),
         )
-        expect(kept?.n).toBe(1)
+        expect(kept).toEqual({ secrets: 1, keys: 1, audits: 0 })
       }),
     Layer.empty,
   )
 
   effect(
-    "a restore skips secrets, data keys and copies of a name retired since, and keeps the current ledger",
+    "a restore skips the secrets, data keys and federations of a name retired since, and keeps the current ledger",
     () =>
       Effect.gen(function* () {
-        // A backup taken while rst/app was env_restore001, holding its secret
-        // with its data key and data-keyed copy.
+        // A backup taken while rst/app was env_restore001.
         const backup: Backup = {
-          format: "portona-backup/2",
+          format: "portona-backup/3",
           created_at: "2026-11-20T00:00:00.000Z",
-          key_id: masterKey.id,
-          wrapping_key_ids: ["0000000000000000"],
-          secrets: [
+          wrapping_key_ids: [wrappingKey.id],
+          environments: [
             {
-              bundle: "rst/app",
-              name: "OLD_TOKEN",
-              version: 1,
-              key_id: masterKey.id,
-              iv: "00".repeat(12),
-              ciphertext: "00".repeat(32),
-              updated_at: "2026-11-20T00:00:00.000Z",
-              updated_by: "seed",
+              id: "env_restore001",
+              name: "rst/app",
+              first_seen_at: "2026-11-19T00:00:00.000Z",
+              retired_at: null,
             },
           ],
           data_keys: [
             {
               environment_id: "env_restore001",
               version: 1,
-              wrapping_key_id: "0000000000000000",
+              wrapping_key_id: wrappingKey.id,
               iv: "01".repeat(12),
               wrapped: "01".repeat(48),
               state: "active",
               created_at: "2026-11-20T00:00:00.000Z",
             },
           ],
-          secrets_v2: [
+          secrets: [
             {
               environment_id: "env_restore001",
               name: "OLD_TOKEN",
@@ -211,7 +210,6 @@ describe("the environment ledger", () => {
               data_key_version: 1,
               iv: "02".repeat(12),
               ciphertext: "02".repeat(32),
-              legacy_iv: "00".repeat(12),
               owner: null,
               expires_at: null,
               notes: null,
@@ -219,14 +217,18 @@ describe("the environment ledger", () => {
               updated_by: "seed",
             },
           ],
-          federations: [],
-          environments: [
+          federations: [
             {
-              id: "env_restore001",
-              name: "rst/app",
-              first_seen_at: "2026-11-19T00:00:00.000Z",
-              retired_at: null,
-              data_key_reads_at: "2026-11-19T00:00:00.000Z",
+              environment_id: "env_restore001",
+              name: "entra",
+              provider: "entra",
+              issuer: "https://token.actions.githubusercontent.com",
+              subject: "repo:acme/app:environment:staging",
+              reference: "app 123",
+              owner: null,
+              verified_at: null,
+              updated_at: "2026-11-20T00:00:00.000Z",
+              updated_by: "seed",
             },
           ],
         }
@@ -242,16 +244,16 @@ describe("the environment ledger", () => {
           { id: "env_restore001", retired_at: "2026-11-25T00:00:00.000Z" },
           { id: "env_restore002", retired_at: null },
         ])
-        // The retired ID's data key and copy stay gone too.
         const left = yield* Effect.promise(() =>
           db
             .prepare(
               `select (select count(*) from data_keys where environment_id = 'env_restore001') as keys,
-                      (select count(*) from secrets_v2 where environment_id = 'env_restore001') as copies`,
+                      (select count(*) from secrets where environment_id = 'env_restore001') as secrets,
+                      (select count(*) from federations where environment_id = 'env_restore001') as federations`,
             )
             .first(),
         )
-        expect(left).toEqual({ keys: 0, copies: 0 })
+        expect(left).toEqual({ keys: 0, secrets: 0, federations: 0 })
       }),
     Layer.empty,
   )
@@ -261,7 +263,7 @@ describe("the environment ledger", () => {
     () =>
       Effect.gen(function* () {
         const record = (environments: Record<string, string>) =>
-          Effect.flatMap(loadAccess(undefined, accessOf(environments)), recordConfigured).pipe(
+          Effect.flatMap(loadAccess(accessOf(environments)), recordConfigured).pipe(
             Effect.provideService(Db, db),
           )
         yield* record({ "cron/a": "env_cronpass01", "cron/b": "env_cronpass02" })

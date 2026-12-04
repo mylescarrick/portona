@@ -9,7 +9,6 @@ import {
   json,
   readCapped,
   servicesFor,
-  wrappingFor,
   type PortonaEnv,
 } from "./http"
 
@@ -62,9 +61,7 @@ export const handleAdmin = (
     const { adminApi, AdminRequest } = yield* Effect.promise(() => import("./admin-server"))
     return yield* Effect.scoped(
       Effect.gen(function* () {
-        const services = yield* Layer.build(
-          wrappingFor(env).pipe(Layer.provideMerge(servicesFor(env))),
-        )
+        const services = yield* Layer.build(servicesFor(env))
         return yield* Effect.promise(() =>
           adminApi(capped, Context.add(services, AdminRequest, { admin, env })),
         )

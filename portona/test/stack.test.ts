@@ -112,11 +112,9 @@ test("refuses at plan time a configuration the Worker would refuse", async () =>
       extra: { ...Object.values(TEST_ACCESS.grants)[0], notes: "x" },
     },
   }
-  const { access: _, ...noAccess } = props
   // Each differs from the props the first test declares by one field.
   const refused = [
     await declare({ ...props, access: misspelt }),
-    await declare(noAccess),
     await declare({ ...props, admin: { ...props.admin!, teamDomain: "not a url" } }),
   ]
   for (const { exit, resources } of refused) {

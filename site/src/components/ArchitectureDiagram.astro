@@ -6,7 +6,7 @@
 <figure class="diagram arch not-content">
   <svg
     role="img"
-    aria-label="Portona architecture: a workload in an Amp orb or GitHub Actions job exchanges a token with the Portona Worker, which verifies it against its issuer's keys, checks the policy, and decrypts secrets from D1 with the master key. Admins reach the Worker through Cloudflare Access. The deployment repository supplies policies and bindings. A daily cron backs up encrypted rows to R2."
+    aria-label="Portona architecture: a workload in an Amp orb or GitHub Actions job exchanges a token with the Portona Worker, which verifies it against its issuer's keys, checks the policy, and decrypts secrets from D1 under the environment's data key, unwrapped with the wrapping key. Admins reach the Worker through Cloudflare Access. The deployment repository declares the access configuration and resources with Alchemy. A daily cron backs up encrypted rows to R2."
   ></svg>
   <figcaption class="legend">
     <span><i></i>Exchange: token in, secrets out</span>

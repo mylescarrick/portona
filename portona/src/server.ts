@@ -3,8 +3,8 @@ import { Cause, Effect, Exit, Layer } from "effect"
 import { handleAdmin } from "./admin"
 import { adminShell } from "./admin-shell"
 import { backupSecrets, Backups, deleteOldBackups } from "./backup"
-import { MasterKeys } from "./crypto"
-import { handleExchange, inMaintenance, masterKeysFor } from "./http"
+import { Wrapping } from "./crypto"
+import { handleExchange, inMaintenance, wrappingFor } from "./http"
 import { recordConfigured } from "./ledger"
 import { loadAccess } from "./policies"
 import { Db, deleteExpiredJtis, deleteOldAudit } from "./store"
@@ -87,8 +87,8 @@ export default {
       console.warn("maintenance: daily tasks skipped")
       return
     }
-    const tasks: ReadonlyArray<Effect.Effect<unknown, unknown, Db | Backups | MasterKeys>> = [
-      Effect.flatMap(loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS), recordConfigured),
+    const tasks: ReadonlyArray<Effect.Effect<unknown, unknown, Db | Backups | Wrapping>> = [
+      Effect.flatMap(loadAccess(env.PORTONA_ACCESS), recordConfigured),
       backupSecrets(),
       deleteOldBackups(),
       deleteExpiredJtis(),
@@ -100,7 +100,7 @@ export default {
           Layer.mergeAll(
             Layer.succeed(Db, env.DB),
             Layer.succeed(Backups, env.BACKUPS),
-            masterKeysFor(env),
+            wrappingFor(env),
           ),
         ),
       ),

@@ -15,14 +15,11 @@
 //
 //   bun run --cwd portona build && bun run --cwd portona cpu-budget [runs]
 import { Glob } from "bun"
-import { Effect, Layer } from "effect"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setSecret } from "../src/store"
 import { AMP_ISSUER } from "../src/token"
-import { AUDIENCE, jwk, sign, TEST_ACCESS, TEST_POLICIES, validClaims } from "../test/issuer"
+import { AUDIENCE, jwks, seed, sign, TEST_ACCESS, validClaims } from "../test/issuer"
 import { applyMigrations } from "../test/miniflare"
 
 const BUDGET_MS = { coldRefusal: 10, warmGrant: 10 }
@@ -58,7 +55,7 @@ const cpuMs = (pids: Array<string>) => {
 const median = (values: Array<number>) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
-const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 
 // One fresh isolate: its first exchange, then warm grants.
 const isolate = async (first: "refused" | "granted") => {
@@ -75,8 +72,7 @@ const isolate = async (first: "refused" | "granted") => {
             DB: { type: "d1" },
             BACKUPS: { type: "r2" },
             BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
-            BROKER_MASTER_KEY: { type: "text", value: masterKey },
-            PORTONA_POLICIES: { type: "json", value: TEST_POLICIES },
+            PORTONA_WRAPPING_KEY: { type: "text", value: wrappingKey },
             PORTONA_ACCESS: { type: "json", value: TEST_ACCESS },
             EXCHANGE_RATE_LIMIT: {
               type: "rate-limit",
@@ -90,7 +86,7 @@ const isolate = async (first: "refused" | "granted") => {
             type: "fetcher",
             handler: (request) =>
               request.url === `${AMP_ISSUER}/jwks.json`
-                ? MiniflareResponse.json({ keys: [jwk] })
+                ? MiniflareResponse.json(jwks)
                 : new MiniflareResponse("not found", { status: 404 }),
           },
         },
@@ -100,17 +96,7 @@ const isolate = async (first: "refused" | "granted") => {
   try {
     const db = await mf.getD1Database("DB")
     await applyMigrations(db)
-    await Effect.runPromise(
-      setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "x", actor: "seed" }).pipe(
-        Effect.provide(Layer.succeed(Db, db)),
-        Effect.provide(
-          Layer.effect(
-            MasterKeys,
-            Effect.map(importMasterKey(masterKey), (current) => ({ current })),
-          ),
-        ),
-      ),
-    )
+    await seed(db, wrappingKey, [["acme/sync", "EMDASH_TOKEN", "x"]])
     const url = String(await mf.ready)
     const pids = workerdPids().filter((pid) => !before.has(pid))
     const exchange = async (token?: string) => {

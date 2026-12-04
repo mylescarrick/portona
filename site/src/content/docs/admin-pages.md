@@ -5,9 +5,9 @@ description: Turn on the admin pages behind Cloudflare Access to set secrets and
 
 `/admin` lists environments with their grants, secrets (names, versions, who last changed them and
 their details, never values) and federations. It sets and deletes secrets, records details and
-federations, shows the audit log, re-encrypts secrets after a master key rotation, and backfills
-data keys once a wrapping key is set ([Wrapping key escrow](/wrapping-key-escrow/#where-this-stands)). With a wrapping key, `/admin/api/verify` checks every
-secret row by row by digest, never by value ([Checking every row](/backups-and-recovery/#checking-every-row)).
+federations, shows the audit log, and rotates data keys and re-wraps them after a wrapping key
+rotation ([Rotating keys](/rotating-keys/)). `/admin/api/verify` checks every secret row by row by
+digest, never by value ([Checking every row](/backups-and-recovery/#checking-every-row)).
 
 ## Turning them on
 

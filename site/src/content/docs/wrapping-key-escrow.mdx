@@ -1,90 +1,76 @@
 ---
 title: Wrapping key escrow
-description: What the master, wrapping and data keys are for, and how portona-keys creates the wrapping key, escrows it to the team's SSH keys, and recovers it.
+description: What the wrapping and data keys are for, and how portona-keys creates the wrapping key, escrows it to the team's age post-quantum recipients, and recovers it.
 ---
 
 import EscrowDiagram from "../../components/EscrowDiagram.astro"
 
-A deployment's wrapping key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. Like the
-master key, it's a Worker secret that Cloudflare never returns, so a copy has to live somewhere
-else, or the secrets stored under it can't be recovered.
+A deployment's wrapping key, `PORTONA_WRAPPING_KEY`, wraps each environment's own data key. It's a
+Worker secret that Cloudflare never returns, so a copy has to live somewhere else, or every secret
+stored under it is lost.
 
-`portona-keys` keeps that copy as an **escrow**: the key, encrypted to each of your team's RSA SSH
-public keys, committed to the deployment repository. Creating the key needs no password manager,
-only a cf login that can write Workers and push access to the deployment repository, so an agent
-can do it. Opening the escrow needs one
-recipient's private key, which never leaves their password manager.
+`portona-keys` keeps that copy as an **escrow**: the key, encrypted with [age](https://age-encryption.org)
+to your team's post-quantum recipients, committed to the deployment repository. Creating the key
+needs no password manager, only a cf login that can write Workers and push access to the deployment
+repository, so an agent can do it. Opening the escrow needs one recipient's identity, which never
+leaves their password manager.
 
 ## What the keys are for
 
-Portona has three kinds of key. Before v0.6, one master key encrypted every secret in a deployment,
-and secrets were filed under their environment's name, so renaming an environment stranded its
-secrets and recreating a name could hand the old secrets to a new environment. Data keys fix both:
-each environment gets its own key, bound to its ID.
+| Key                                  | What it encrypts                            | Where it lives                                       | If it's lost                                                                      |
+| ------------------------------------ | ------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Wrapping key, `PORTONA_WRAPPING_KEY` | Only the data keys, never a secret directly | Worker secret; escrowed in the deployment repository | Every data key it wrapped, and so every secret, in D1 and backups, is unreadable  |
+| Data key, one per environment        | That environment's secrets                  | D1 `data_keys`, only ever stored wrapped             | Its environment's secrets are unreadable; the wrapping key is what has to survive |
 
-| Key                                  | What it encrypts                                                | Where it lives                                       | If it's lost                                                                                            |
-| ------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Master key, `BROKER_MASTER_KEY`      | Every secret in the `secrets` table, which exchanges read today | Worker secret; you keep a copy with its key id       | Every master-key row, in D1 and backups, is unreadable; a value with a current data-keyed copy survives |
-| Wrapping key, `PORTONA_WRAPPING_KEY` | Only the data keys, never a secret directly                     | Worker secret; escrowed in the deployment repository | Every data key it wrapped, and so every value stored under them, is unreadable                          |
-| Data key, one per environment        | That environment's secrets, in `secrets_v2`                     | D1 `data_keys`, only ever stored wrapped             | Created on the first write; the wrapping key is what has to survive                                     |
+Both are AES-256-GCM keys of 32 random bytes.
 
 - **A data key is random and never leaves the Worker unwrapped.** The Worker creates it on the first
-  admin write to an environment the [ledger](/policies/#environments) holds live, and stores it
-  wrapped with AES-256-GCM. The wrap's authenticated data names the deployment's audience, the
-  environment ID, the key's version and the wrapping key's id, so a wrapped key copied to another
-  environment, version or deployment won't unwrap.
-- **Each data-keyed secret is bound to its environment's ID**, with its name and version, as
-  authenticated data, so a ciphertext copied to another row or environment won't decrypt.
+  admin write to an environment the [ledger](/policies/#environments) holds live. The wrap's
+  authenticated data names the deployment's audience, the environment ID, the key's version and the
+  wrapping key's id, so a wrapped key copied to another environment, version or deployment won't
+  unwrap.
+- **Each secret is bound to its environment's ID**, with its name and version, as authenticated
+  data, so a ciphertext copied to another row or environment won't decrypt.
 - **The wrapping key is one small secret that guards many keys.** It stays the same while data keys
-  come and go, which is why it's worth escrowing carefully. It must differ from both master keys;
-  the Worker refuses one that matches.
-
-### Where this stands
-
-Data keys are being introduced in phases, so any earlier release keeps working on the same database:
-
-- **Since v0.6.0:** with the wrapping key set, every admin change to a `PORTONA_ACCESS`
-  environment writes the value both ways in one transaction: under the master key and under the
-  environment's data key.
-- **Since v0.6.3, backfill:** the Keys view's **Backfill data keys** copies existing secrets of
-  environments the ledger holds, a pass at a time, and never overwrites a change made while it
-  runs. Secrets of `PORTONA_POLICIES` bundles and of names no longer configured are quarantined:
-  they're never copied until their environment moves to `PORTONA_ACCESS` with an ID. Once every
-  secret of an environment is copied, its exchanges read the data-keyed copies, but only while a
-  copy matches its master-key row's version and IV; otherwise, and if the wrapping key or a copy
-  fails, they read the master-key row. Writes stay dual, and the master-key rows stay complete.
-- **Since v0.6.4:** backups hold the data keys, still wrapped, and the data-keyed copies, and
-  name the wrapping keys they need. Restoring a copy needs its wrapping key, so keep each escrow
-  for as long as a backup names its key.
-- **Next:** a later release makes the data-keyed rows the only copy. From then on, losing the wrapping key loses the secrets, which is why its escrow comes
-  first.
+  rotate, which is why it's worth escrowing carefully. Both keys rotate without downtime; see
+  [Rotating keys](/rotating-keys/).
 
 ## How escrow works
 
 <EscrowDiagram />
 
-1. **Each recipient adds a public key** to `portona-recipients.pub`, once, in a reviewed commit.
+1. **Each recipient adds an age post-quantum recipient** to `portona-recipients.pub`, once, in a
+   reviewed commit.
 2. **`portona-keys init` reads the recipients** from `origin/main` and generates the key in memory.
-3. **It encrypts the key to each recipient,** then commits and pushes the escrow file. If anything
-   fails, it stops.
+3. **It encrypts the key to every recipient** in one age file, then commits and pushes the escrow.
+   If anything fails, it stops.
 4. **Only once `origin/main` holds the escrow does it set the Worker secret.**
 
 ## Recipients
 
-`portona-recipients.pub` sits at the root of the deployment repository, with one public key per line,
-as in `authorized_keys`. Lines starting with `#` are comments.
+`portona-recipients.pub` sits at the root of the deployment repository, in age's recipients-file
+format: one recipient per line, and lines starting with `#` are comments. A comment line just above
+a recipient names it in the escrow file.
 
-- **RSA, 3072 bits or more.** Ed25519 keys, the usual default, can only sign, so they can't receive
-  an encrypted key, and `portona-keys` refuses them along with shorter RSA keys.
-- **Generated in the password manager.** In 1Password, on a computer or a phone, create a new
-  **SSH Key** item, choose **Generate New Key**, pick **RSA** and set 4096 bits. The private key
-  stays in 1Password; copy only the public key, which starts with `ssh-rsa`. The item's `SHA256:`
-  fingerprint matches the escrow file's.
-- **Two or more keys, held by different people.** `init` refuses one recipient unless you pass
+- **Post-quantum only.** Each recipient is an age hybrid ML-KEM-768 + X25519 recipient, starting
+  `age1pq1`. `portona-keys` refuses classic X25519 recipients (`age1…`) and SSH keys, because an
+  escrow committed to Git can be copied today and decrypted later by anyone who breaks the classical
+  key exchange.
+- **Made with age 1.3 or later**, which added post-quantum keys:
+
+  ```sh
+  age-keygen -pq -o identity.txt     # prints the recipient, age1pq1…, on stderr
+  ```
+
+  Store the whole of `identity.txt` (its `AGE-SECRET-KEY-PQ-1…` line) as a password item in
+  1Password, delete the file, and add the recipient to `portona-recipients.pub`. Distribution
+  packages of age are often older than 1.3; check `age --version`.
+
+- **Two or more, held by different people.** `init` refuses one recipient unless you pass
   `--single-recipient`. Any one recipient can recover the key alone: this is 1-of-N, not a quorum.
-- **Dedicated to escrow.** Use a key that does nothing else, not your Git or server key.
+- **Dedicated to escrow.** Use an identity that does nothing else.
 - **Reviewed like access configuration.** Whoever can add a line before a key is created can read
-  that key. Changes to this file need the owner's review, as `access.ts` does.
+  that key. Changes to this file need the owner's review, as the access configuration does.
 
 ## Creating the key
 
@@ -99,25 +85,25 @@ In order, it:
 
 1. refuses if the checkout has local changes or isn't exactly `origin/main`, so the recipients and
    config it uses are the reviewed ones;
-2. reads `portona-recipients.pub` from `origin/main`, and refuses a weak, malformed, duplicate or
-   signing-only key;
+2. reads `portona-recipients.pub` from `origin/main`, and refuses a recipient that isn't
+   post-quantum, is malformed or is listed twice;
 3. refuses if the Worker already has a wrapping key, reading cf's list of secret names and failing
    closed if it can't;
 4. writes the escrow to `keys/<worker>-wrapping-<key id>.json`, commits only that file and pushes
    it. A rejected push, such as one racing another `init`, stops it;
-5. checks that `origin/main` holds the escrow byte for byte, and that the Worker still has no
-   wrapping key;
+5. checks that `origin/main` holds the escrow byte for byte, and that the Worker's keys haven't
+   changed;
 6. sets the Worker secret, passing the key to cf on stdin, which deploys a new version.
 
 It prints the key id, the Worker and the escrow file's path, and never relays cf's output. If cf
 fails at step 6, the Worker may or may not have the key: keep the escrow, which is already pushed,
 and check with `cf workers secrets list`.
 
-The escrow file holds only ciphertext and fingerprints:
+The escrow file holds one age file and the names of its recipients:
 
 ```json
 {
-  "format": "portona-escrow/2",
+  "format": "portona-escrow/3",
   "account": "<Cloudflare account id>",
   "worker": "portona-staging",
   "binding": "PORTONA_WRAPPING_KEY",
@@ -125,43 +111,40 @@ The escrow file holds only ciphertext and fingerprints:
   "created_at": "<when it was created>",
   "recipients": [
     {
-      "fingerprint": "SHA256:<as ssh-keygen -lf and 1Password show it>",
-      "comment": "<the public key's comment>",
-      "alg": "RSA-OAEP-256",
-      "ciphertext": "<base64>"
+      "fingerprint": "<first 16 hex digits of the recipient's SHA-256>",
+      "comment": "<the comment line above it>"
     }
-  ]
+  ],
+  "age": "-----BEGIN AGE ENCRYPTED FILE-----\n…"
 }
 ```
 
-Each ciphertext is encrypted with an OAEP label naming the format, account, Worker, binding and key
-id, one per line. An escrow relabelled for another Worker or key won't decrypt. Escrows from
-v0.6.1 (`portona-escrow/1`) have no label and no account, and still open.
+The age file's plaintext is a JSON record of the format, account, Worker, binding and key id, with
+the key. `recover` checks that record against the file's own fields, so an escrow relabelled for
+another Worker or key is refused. Escrows from v0.6 (RSA, `portona-escrow/1` and `/2`) aren't read.
 
 ## Recovering it
 
 Each recipient runs a recovery drill once after a key is created, and whenever they change
 devices. It decrypts the key and prints only its id. Compare that with the id on the admin page's
 Keys view: the escrow file names a key id, but only the Worker shows which key is live.
-Run it on a machine you trust, because the private key leaves 1Password for the pipe:
+Run it on a machine you trust, because the identity leaves 1Password for the pipe:
 
 ```sh
-op read "op://<vault>/<item>/private key" \
+op read "op://<vault>/<item>/identity" \
   | bunx --no-install portona-keys recover keys/<file>.json --check
 ```
 
-`recover` reads an unencrypted RSA private key on stdin, as PKCS#8 (`-----BEGIN PRIVATE KEY-----`),
-the form 1Password exports, or PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`). OpenSSH-format and
-passphrase-protected keys are refused. If `op read` doesn't give you PEM, export the private key
-from the 1Password desktop app instead. `recover` finds the entry matching the key's fingerprint,
-refuses a key that isn't a recipient, and checks that the key it decrypts has the file's key id.
-The drill proves the escrow opens; only the Keys view proves it's the key the Worker uses.
+`recover` reads the identity on stdin: the file `age-keygen` wrote, or just its
+`AGE-SECRET-KEY-PQ-1…` line. It refuses an identity that isn't a recipient of the file, and checks
+that the key it decrypts has the file's key id. The drill proves the escrow opens; only the Keys
+view proves it's the key the Worker uses.
 
 To put the key back on a Worker that lost it, pipe it straight into cf. Without `--check`, `recover`
 writes the key to stdout, and refuses if stdout is a terminal:
 
 ```sh
-op read "op://<vault>/<item>/private key" \
+op read "op://<vault>/<item>/identity" \
   | bunx --no-install portona-keys recover keys/<file>.json \
   | jq -Rn '{PORTONA_WRAPPING_KEY: {type: "secret_text", text: input}}' \
   | bunx --no-install cf workers secrets bulk-edit --worker <worker> --secrets @/dev/stdin
@@ -171,29 +154,21 @@ Put back only the key the escrow names, and check its id matches the one you exp
 Worker's history, not only the file. A different key would strand every data key the old one
 wrapped.
 
-Recovery doesn't depend on Portona. Any recipient can open their entry with OpenSSL, given the label
-as hex. OpenSSL returns the key's 32 raw bytes; the final `base64` turns them into the Worker
-secret's form:
+Recovery doesn't depend on Portona. Any recipient can open the file with age 1.3 or later, which
+prints the record holding the key:
 
 ```sh
-f=keys/<file>.json
-label=$(jq -j '[.format, .account, .worker, .binding, .key_id] | join("\n")' $f | xxd -p | tr -d '\n')
-jq -r '.recipients[0].ciphertext' $f | base64 -d \
-  | openssl pkeyutl -decrypt -inkey <private key file> \
-    -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
-    -pkeyopt rsa_oaep_label:$label \
-  | base64
+jq -r .age keys/<file>.json | age -d -i identity.txt | jq -r .key
 ```
-
-For a `portona-escrow/1` file, leave out the label option.
 
 ## Limits
 
 - **Recipients are fixed when the key is created.** Adding someone to `portona-recipients.pub`
-  covers the next key, not the current one. `portona-keys` can't yet re-escrow an existing key.
+  covers the next key, not the current one. To cover them now, rotate the wrapping key.
 - **Removing a recipient doesn't revoke them.** The escrow file stays in the repository's history,
-  so a removed recipient's private key still opens it. Treat their leaving like a lost key: the fix
-  is a new wrapping key, which needs the data-key rotation that Portona doesn't have yet.
+  so a removed recipient's identity still opens it. Treat their leaving like a lost key and
+  [rotate the wrapping key](/rotating-keys/#rotating-the-wrapping-key): the old key then opens
+  nothing new, though backups taken before the re-wrap still need it.
 - **`origin/main` is the review.** `init` trusts whatever is on `origin/main`, so protect that
   branch: a recipient pushed there without review becomes a reader of the next key.
 - **Concurrent runs are narrowed, not excluded.** Git refuses the second of two racing pushes, and
@@ -202,5 +177,5 @@ For a `portona-escrow/1` file, leave out the label option.
 - **The machine that runs `init` holds the key** in memory, as does cf. The cf login could set any
   Worker secret anyway, and `init` trusts the installed `cf` and `cloudflare.config.ts`. Run it
   where you'd run a deploy.
-- **The recovery machine sees the private key.** It leaves 1Password for the pipe. Run recovery
-  only on a machine you trust, and send the key without `--check` only into cf.
+- **The recovery machine sees the identity.** It leaves 1Password for the pipe. Run recovery only on
+  a machine you trust, and send the key without `--check` only into cf.

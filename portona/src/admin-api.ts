@@ -18,7 +18,7 @@ export class NotFound extends Schema.Error<NotFound>("NotFound")(
   { httpApiStatus: 404 },
 ) {}
 export class Conflict extends Schema.Error<Conflict>("Conflict")(
-  { error: Schema.Literals(["conflict", "environment_mismatch", "no_wrapping_key"]) },
+  { error: Schema.Literals(["conflict", "environment_mismatch", "no_previous_wrapping_key"]) },
   { httpApiStatus: 409 },
 ) {}
 export class TooLarge extends Schema.Error<TooLarge>("TooLarge")(
@@ -64,10 +64,10 @@ export const SecretInfo = Schema.Struct({
   bundle: Schema.String,
   name: Schema.String,
   version: Schema.Number,
-  key_id: Schema.String,
+  data_key_version: Schema.Number,
+  wrapping_key_id: Schema.String,
   updated_at: Schema.String,
   updated_by: Schema.String,
-  data_keyed: Schema.Boolean,
   owner: Schema.NullOr(Schema.String),
   expires_at: Schema.NullOr(Schema.String),
   notes: Schema.NullOr(Schema.String),
@@ -90,26 +90,24 @@ export const LedgerConflict = Schema.Struct({
 })
 export const Bundle = Schema.Struct({
   bundle: Schema.String,
-  // Absent for rows left behind by an environment no longer configured.
-  environment: Schema.optionalKey(
-    Schema.Struct({ id: Schema.NullOr(Schema.String), protected: Schema.Boolean }),
-  ),
-  // Absent for PORTONA_POLICIES bundles, which have no ID; null when the
-  // ledger agrees; "unrecorded" until its first use records it.
+  // Absent for a live ledger name no longer configured.
+  environment: Schema.optionalKey(Schema.Struct({ id: Schema.String, protected: Schema.Boolean })),
+  // Absent for a name no longer configured; null when the ledger agrees;
+  // "unrecorded" until its first use records it.
   ledger: Schema.optionalKey(
     Schema.Union([Schema.Null, Schema.Literal("unrecorded"), LedgerConflict]),
   ),
-  // Whether exchanges read its data-keyed copies.
-  dataKeyReads: Schema.Boolean,
+  // The version of its active data key, or null before its first secret.
+  dataKeyVersion: Schema.NullOr(Schema.Number),
   grants: Schema.Array(Schema.Struct({ id: Schema.String, ...Grant.fields })),
   secrets: Schema.Array(SecretInfo),
   federations: Schema.Array(Federation),
 })
 export const Bundles = Schema.Struct({
   admin: Schema.String,
-  keyId: Schema.String,
-  // null until `portona-keys init` sets it
-  wrappingKeyId: Schema.NullOr(Schema.String),
+  wrappingKeyId: Schema.String,
+  // Set only during a wrapping-key rotation.
+  previousWrappingKeyId: Schema.NullOr(Schema.String),
   maintenance: Schema.Boolean,
   bundles: Schema.Array(Bundle),
 })
@@ -126,38 +124,28 @@ export const AuditRow = Schema.Struct({
   issuer: Schema.NullOr(Schema.String),
   grant_ids: Schema.NullOr(Schema.Array(Schema.String)),
 })
-export const BackfillResult = Schema.Struct({
-  copied: Schema.Number,
+export const RotateRequest = Schema.Struct({ bundle: BundleName })
+export const RotateResult = Schema.Struct({
+  version: Schema.Number,
+  rotated: Schema.Number,
   remaining: Schema.Number,
-  refused: Schema.Array(
-    Schema.Struct({ bundle: Schema.String, name: Schema.String, reason: Schema.String }),
-  ),
-  quarantined: Schema.Array(Schema.Struct({ bundle: Schema.String, secrets: Schema.Number })),
-  switched: Schema.Array(Schema.String),
 })
+export const RewrapResult = Schema.Struct({ rewrapped: Schema.Number, remaining: Schema.Number })
 export const VerifyResult = Schema.Struct({
-  keyId: Schema.String,
   wrappingKeyId: Schema.String,
   summary: Schema.Struct({
     rows: Schema.Number,
     undecryptable: Schema.Number,
-    copies: Schema.Struct({
-      ok: Schema.Number,
-      differs: Schema.Number,
-      stale: Schema.Number,
-      undecryptable: Schema.Number,
-      none: Schema.Number,
-    }),
-    orphanCopies: Schema.Number,
+    orphans: Schema.Number,
   }),
   rows: Schema.Array(
     Schema.Struct({
       bundle: Schema.String,
       name: Schema.String,
       version: Schema.Number,
-      key_id: Schema.String,
-      row: Schema.Literals(["ok", "undecryptable"]),
-      copy: Schema.Literals(["none", "ok", "stale", "undecryptable", "differs"]),
+      data_key_version: Schema.Number,
+      wrapping_key_id: Schema.String,
+      state: Schema.Literals(["ok", "undecryptable"]),
       digest: Schema.NullOr(Schema.String),
     }),
   ),
@@ -195,15 +183,16 @@ export class AdminApiGroup extends HttpApiGroup.make("admin", { topLevel: true }
     success: Schema.Struct({ deleted: Schema.Boolean }),
     error: [BadRequest, Conflict, NotFound],
   }),
-  HttpApiEndpoint.post("backfill", "/admin/api/backfill", {
-    success: BackfillResult,
-    error: Conflict,
+  // Data-key rotation for one environment; resumable.
+  HttpApiEndpoint.post("rotate", "/admin/api/rotate", {
+    payload: RotateRequest,
+    success: RotateResult,
+    error: [BadRequest, Conflict],
   }),
+  // Wrapping-key rotation: re-wraps every data key wrapped by the previous key.
+  HttpApiEndpoint.post("rewrap", "/admin/api/rewrap", { success: RewrapResult, error: Conflict }),
   // Read-only, so it also answers in maintenance, mid-recovery.
-  HttpApiEndpoint.get("verify", "/admin/api/verify", { success: VerifyResult, error: Conflict }),
-  HttpApiEndpoint.post("reencrypt", "/admin/api/reencrypt", {
-    success: Schema.Struct({ reencrypted: Schema.Number, remaining: Schema.Number }),
-  }),
+  HttpApiEndpoint.get("verify", "/admin/api/verify", { success: VerifyResult }),
 ) {}
 
 export class AdminApi extends HttpApi.make("portona-admin").add(AdminApiGroup) {}

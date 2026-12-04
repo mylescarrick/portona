@@ -1,4 +1,4 @@
-import type { AuditRow, BackfillResult, Bundle } from "../src/admin-api"
+import type { AuditRow, Bundle, RewrapResult, RotateResult } from "../src/admin-api"
 
 // Pure helpers the admin page's views share: dates, labels and notices.
 
@@ -66,29 +66,18 @@ export const rotation = (expiresAt: string, now: number) => {
     : { label: `Rotate by ${day(expiresAt)}`, attention: daysLeft < 30 }
 }
 
-export const backfillNotice = (r: typeof BackfillResult.Type) =>
-  [
-    `Copied ${r.copied}`,
-    r.remaining > 0 ? `${r.remaining} left: run it again` : "",
-    r.switched.length > 0 ? `reads switched for ${r.switched.join(", ")}` : "",
-    r.refused.length > 0 ? `${r.refused.length} refused` : "",
-    r.quarantined.length > 0
-      ? `quarantined, not in the ledger: ${r.quarantined.map((q) => q.bundle).join(", ")}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("; ") + "."
-
-export const reencryptNotice = ({
-  reencrypted,
-  remaining,
-}: {
-  readonly reencrypted: number
-  readonly remaining: number
-}) =>
+export const rotateNotice = (
+  bundle: string,
+  { version, rotated, remaining }: typeof RotateResult.Type,
+) =>
   remaining === 0
-    ? `Re-encrypted ${reencrypted}. Every secret now uses the current key.`
-    : `Re-encrypted ${reencrypted}; ${remaining} still on an older key. Run it again once Workers on the old key have drained.`
+    ? `Rotated ${bundle} to data key v${version}: re-encrypted ${rotated}.`
+    : `Re-encrypted ${rotated} in ${bundle}; ${remaining} still on an older data key. Rotate again to finish.`
+
+export const rewrapNotice = ({ rewrapped, remaining }: typeof RewrapResult.Type) =>
+  remaining === 0
+    ? `Re-wrapped ${rewrapped} data keys. Delete PORTONA_WRAPPING_KEY_PREVIOUS now.`
+    : `Re-wrapped ${rewrapped}; ${remaining} still on another wrapping key. Run it again.`
 
 export const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`

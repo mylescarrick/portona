@@ -9,7 +9,8 @@ import {
 } from "jose"
 import { Clock, Duration, Effect, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { importMasterKey, MasterKeys } from "../src/crypto"
+import { importWrappingKey, Wrapping } from "../src/crypto"
+import { recordEnvironment } from "../src/ledger"
 import { exchange } from "../src/exchange"
 import type { RefusalReason } from "../src/refusal"
 import { Db, deleteExpiredJtis, setSecret } from "../src/store"
@@ -23,7 +24,6 @@ import {
   sign,
   signHs256,
   TEST_ACCESS,
-  TEST_POLICIES,
   TestJwks,
   unsigned,
   validClaims,
@@ -31,14 +31,14 @@ import {
 import { startMiniflare } from "./miniflare"
 
 const { db } = await startMiniflare()
-const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const layer = Layer.mergeAll(
   Layer.succeed(Db, db),
-  Layer.effect(Access, loadAccess(TEST_POLICIES, TEST_ACCESS)),
+  Layer.effect(Access, loadAccess(TEST_ACCESS)),
   TestJwks,
   Layer.effect(
-    MasterKeys,
-    Effect.map(importMasterKey(masterKey), (current) => ({ current })),
+    Wrapping,
+    Effect.map(importWrappingKey(wrappingKey, AUDIENCE), (current) => ({ current })),
   ),
 )
 
@@ -58,9 +58,13 @@ const SEEDS = [
 ] as const
 
 await Effect.runPromise(
-  Effect.forEach(SEEDS, ([bundle, name, value]) =>
-    setSecret({ bundle, name, value, actor: "seed" }),
-  ).pipe(Effect.provide(layer)),
+  Effect.forEach(SEEDS, ([bundle, name, value]) => {
+    const environment_id = TEST_ACCESS.environments[bundle].id
+    return Effect.andThen(
+      recordEnvironment(environment_id, bundle),
+      setSecret({ bundle, environment_id, name, value, actor: "seed" }),
+    )
+  }).pipe(Effect.provide(layer)),
 )
 
 const lastAudit = () =>
@@ -130,6 +134,19 @@ describe("exchange", () => {
           outcome: "ok",
           names: '["EMDASH_TOKEN","OTHER"]',
         })
+      }),
+    layer,
+  )
+
+  effect(
+    "accepts an ML-DSA-65 token from a key the issuer publishes, as for RS256",
+    () =>
+      Effect.gen(function* () {
+        const claims = validClaims(yield* Clock.currentTimeMillis)
+        const token = yield* Effect.promise(() => sign(claims, { key: "pq" }))
+        expect(JSON.parse(atob(token.split(".")[0]))).toMatchObject({ alg: "ML-DSA-65" })
+        const result = yield* exchange({ token, environment: "acme/sync", audience: AUDIENCE })
+        expect(result.secrets).toEqual({ EMDASH_TOKEN: "emdash-1", OTHER: "other-1" })
       }),
     layer,
   )
@@ -222,6 +239,19 @@ describe("exchange refuses", () => {
         )
         yield* expectRefused(token, "alg_not_allowed").pipe(
           Effect.provideService(Jwks, () => createLocalJWKSet({ keys: [key] })),
+        )
+      }),
+    layer,
+  )
+
+  effect(
+    "ES256 from a key the issuer publishes",
+    () =>
+      Effect.gen(function* () {
+        const claims = validClaims(yield* Clock.currentTimeMillis)
+        yield* expectRefused(
+          yield* Effect.promise(() => sign(claims, { key: "es" })),
+          "alg_not_allowed",
         )
       }),
     layer,
@@ -500,14 +530,14 @@ describe("GitHub Actions", () => {
     "refuses a token from another issuer than the policy's, even carrying its claims",
     () =>
       Effect.gen(function* () {
-        const githubShaped = TEST_POLICIES["acme/deploy"].claims
+        const githubShaped = TEST_ACCESS.grants["gh-deploy"].principal.claims
         yield* refusedFor(
           "acme/deploy",
           yield* mint(githubShaped),
           "policy_mismatch",
           "policy_mismatch:issuer",
         )
-        const ampShaped = TEST_POLICIES["acme/sync"].claims
+        const ampShaped = TEST_ACCESS.grants["amp-sync"].principal.claims
         yield* refusedFor(
           "acme/sync",
           yield* mintGitHub(ampShaped),
@@ -623,7 +653,7 @@ describe("grants", () => {
     "a narrowed grant never takes away an environment-wide one",
     () =>
       Effect.gen(function* () {
-        const principal = TEST_POLICIES["acme/sync"]
+        const principal = TEST_ACCESS.grants["amp-sync"].principal
         const narrow = { ...TEST_ACCESS.grants["amp-dev-twilio"], id: "narrow" }
         const { names: _, ...wide } = { ...narrow, id: "wide" }
         const claims = { ...principal.claims, issuer: principal.issuer } as unknown as Claims
@@ -645,7 +675,7 @@ describe("grants", () => {
           Effect.promise(() =>
             db
               .prepare(
-                "update secrets set iv = ? where bundle = 'webapp/staging' and name = 'TWILIO_SID'",
+                "update secrets set iv = ? where environment_id = 'env_webappstaging1' and name = 'TWILIO_SID'",
               )
               .bind(iv)
               .run(),
@@ -653,7 +683,7 @@ describe("grants", () => {
         const saved = yield* Effect.promise(() =>
           db
             .prepare(
-              "select iv from secrets where bundle = 'webapp/staging' and name = 'TWILIO_SID'",
+              "select iv from secrets where environment_id = 'env_webappstaging1' and name = 'TWILIO_SID'",
             )
             .first<{ iv: ArrayBuffer }>(),
         )
@@ -752,14 +782,14 @@ describe("grants", () => {
   )
 
   effect(
-    "names work for a PORTONA_POLICIES bundle, under its policy's grant",
+    "names narrow an environment-wide grant, and one with no secret is refused",
     () =>
       Effect.gen(function* () {
         const result = yield* ask("acme/sync", ["OTHER"])
         expect(result.secrets).toEqual({ OTHER: "other-1" })
         expect(yield* lastExchange()).toMatchObject({
-          environment_id: null,
-          grant_ids: '["policy:acme/sync"]',
+          environment_id: "env_acmesync",
+          grant_ids: '["amp-sync"]',
         })
         yield* refused("name_missing:NOPE", "acme/sync", ["OTHER", "NOPE"])
       }),
@@ -799,8 +829,8 @@ effect(
           db
             .prepare(
               `update secrets set (iv, ciphertext) =
-                 (select iv, ciphertext from secrets where bundle = 'acme/sync' and name = ?)
-               where bundle = 'acme/sync' and name = ?`,
+                 (select iv, ciphertext from secrets where environment_id = 'env_acmesync' and name = ?)
+               where environment_id = 'env_acmesync' and name = ?`,
             )
             .bind(from, to)
             .run(),

@@ -26,6 +26,27 @@ if [[ "$(cat "$marker" 2>/dev/null)" != "$want" ]]; then
 fi
 bun --revision
 
+# age 1.3 or later, for its post-quantum recipients: portona-keys' tests check
+# escrows with it. Distribution packages are older.
+age_version=v1.4.0
+if [[ "$(age --version 2>/dev/null)" != "$age_version" ]]; then
+  echo "Installing age $age_version"
+  case "$(uname -m)" in
+    x86_64) age_arch=amd64 age_sum=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd ;;
+    aarch64 | arm64) age_arch=arm64 age_sum=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436 ;;
+  esac
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/age.tar.gz" "https://github.com/FiloSottile/age/releases/download/$age_version/age-$age_version-linux-$age_arch.tar.gz"
+  echo "$age_sum  $tmp/age.tar.gz" | sha256sum -c --quiet
+  tar xzf "$tmp/age.tar.gz" -C "$tmp"
+  if [[ -w /usr/local/bin ]]; then
+    install -m 0755 "$tmp/age/age" "$tmp/age/age-keygen" /usr/local/bin/
+  else
+    sudo install -m 0755 "$tmp/age/age" "$tmp/age/age-keygen" /usr/local/bin/
+  fi
+  rm -rf "$tmp"
+fi
+
 time bun install --frozen-lockfile
 time bun run --cwd portona types
 time bun run --cwd site types

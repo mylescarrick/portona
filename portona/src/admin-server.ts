@@ -1,20 +1,20 @@
-import { Cause, Context, Effect, Layer, Option, Redacted, type Types } from "effect"
+import { Cause, Context, Effect, Layer, Redacted, type Types } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { AdminApi, BadRequest, Conflict, NotFound, TooLarge } from "./admin-api"
-import { backfill } from "./backfill"
-import { MasterKeys, Wrapping } from "./crypto"
+import { Wrapping } from "./crypto"
 import { inMaintenance, type PortonaEnv } from "./http"
 import { conflictOf, listLedger, recordEnvironment } from "./ledger"
 import { Access, environmentFor } from "./policies"
 import {
   deleteFederation,
   deleteSecret,
+  listActiveDataKeys,
   listAudit,
-  listDataKeyReads,
   listFederations,
   listSecrets,
-  reencryptSecrets,
+  rewrapDataKeys,
+  rotateDataKey,
   setDetails,
   setFederation,
   setSecret,
@@ -34,25 +34,28 @@ export class AdminRequest extends Context.Service<
   { readonly admin: string; readonly env: PortonaEnv }
 >()("portona/AdminRequest") {}
 
-// New secrets and federations go only into configured environments.
-const requireEnvironment = (bundle: string) =>
+// The ID of a configured environment, which must match the ledger (recording
+// it if it's new). New secrets and federations go only into configured
+// environments.
+const configuredId = (bundle: string) =>
   Effect.gen(function* () {
-    if (!environmentFor(yield* Access, bundle)) {
-      return yield* new BadRequest({ error: "unknown_bundle" })
-    }
-  })
-
-// Every change to a configured environment with an ID needs it to match the
-// ledger, recording it if it's new. Rows of an environment no longer
-// configured can still be cleaned up.
-// Returns the environment's ID, for writing its data-keyed copies.
-const requireLedger = (bundle: string) =>
-  Effect.gen(function* () {
-    const id = environmentFor(yield* Access, bundle)?.id ?? undefined
-    if (id && (yield* recordEnvironment(id, bundle))) {
+    const environment = environmentFor(yield* Access, bundle)
+    if (!environment) return yield* new BadRequest({ error: "unknown_bundle" })
+    if (yield* recordEnvironment(environment.id, bundle)) {
       return yield* new Conflict({ error: "environment_mismatch" })
     }
-    return id
+    return environment.id
+  })
+
+// The ID that rows of `bundle` are stored under: the configured one, checked
+// against the ledger, or, for a name no longer configured, its live ledger
+// row, so what it left behind can still be cleaned up.
+const storedId = (bundle: string) =>
+  Effect.gen(function* () {
+    if (environmentFor(yield* Access, bundle)) return yield* configuredId(bundle)
+    const live = (yield* listLedger()).find((row) => row.name === bundle && !row.retired_at)
+    if (!live) return yield* new NotFound({ error: "not_found" })
+    return live.id
   })
 
 const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
@@ -62,11 +65,11 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
         Effect.gen(function* () {
           const { admin, env } = yield* AdminRequest
           const access = yield* Access
-          const { current } = yield* MasterKeys
+          const { current, previous } = yield* Wrapping
           const secrets = yield* listSecrets()
           const federations = yield* listFederations()
           const ledger = yield* listLedger()
-          const dataKeyReads = new Set(yield* listDataKeyReads())
+          const dataKeys = yield* listActiveDataKeys()
           const bundles = new Set([
             ...Object.keys(access.environments),
             ...secrets.map((s) => s.bundle),
@@ -74,21 +77,19 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
           ])
           return {
             admin,
-            keyId: current.id,
-            wrappingKeyId: Option.getOrNull(
-              Option.map(yield* Effect.serviceOption(Wrapping), (w) => w.id),
-            ),
+            wrappingKeyId: current.id,
+            previousWrappingKeyId: previous?.id ?? null,
             maintenance: inMaintenance(env),
             bundles: [...bundles].sort().map((bundle) => {
               const environment = environmentFor(access, bundle)
               return {
                 bundle,
-                ...(environment && { environment }),
-                // Read only: listing never records.
-                ...(environment?.id && {
+                ...(environment && {
+                  environment,
+                  // Read only: listing never records.
                   ledger: conflictOf(ledger, environment.id, bundle) ?? null,
                 }),
-                dataKeyReads: dataKeyReads.has(bundle),
+                dataKeyVersion: dataKeys.get(bundle) ?? null,
                 grants: access.grants.filter((g) => g.environment === bundle),
                 secrets: secrets.filter((s) => s.bundle === bundle),
                 federations: federations.filter((f) => f.bundle === bundle),
@@ -106,14 +107,13 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
       .handle("set", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          yield* requireEnvironment(payload.bundle)
-          const environment_id = yield* requireLedger(payload.bundle)
+          const environment_id = yield* configuredId(payload.bundle)
           return yield* setSecret({
             bundle: payload.bundle,
+            environment_id,
             name: payload.name,
             value: Redacted.value(payload.value),
             actor: admin,
-            environment_id,
           }).pipe(
             Effect.catchTags({
               ValueTooLarge: () => Effect.fail(new TooLarge({ error: "too_large" })),
@@ -125,8 +125,8 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
       .handle("delete", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          const environment_id = yield* requireLedger(payload.bundle)
-          const { deleted } = yield* deleteSecret({ ...payload, actor: admin, environment_id })
+          const environment_id = yield* storedId(payload.bundle)
+          const { deleted } = yield* deleteSecret({ ...payload, environment_id, actor: admin })
           if (!deleted) return yield* new NotFound({ error: "not_found" })
           return { deleted }
         }),
@@ -134,8 +134,8 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
       .handle("details", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          const environment_id = yield* requireLedger(payload.bundle)
-          const { updated } = yield* setDetails({ ...payload, actor: admin, environment_id })
+          const environment_id = yield* storedId(payload.bundle)
+          const { updated } = yield* setDetails({ ...payload, environment_id, actor: admin })
           if (!updated) return yield* new NotFound({ error: "not_found" })
           return { updated }
         }),
@@ -143,49 +143,45 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
       .handle("federation", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          yield* requireEnvironment(payload.bundle)
-          yield* requireLedger(payload.bundle)
-          yield* setFederation({ ...payload, actor: admin })
+          const environment_id = yield* configuredId(payload.bundle)
+          yield* setFederation({ ...payload, environment_id, actor: admin })
           return { saved: true }
         }),
       )
       .handle("deleteFederation", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          yield* requireLedger(payload.bundle)
-          const { deleted } = yield* deleteFederation({ ...payload, actor: admin })
+          const environment_id = yield* storedId(payload.bundle)
+          const { deleted } = yield* deleteFederation({ ...payload, environment_id, actor: admin })
           if (!deleted) return yield* new NotFound({ error: "not_found" })
           return { deleted }
         }),
       )
-      .handle("backfill", () =>
+      .handle("rotate", ({ payload }) =>
         Effect.gen(function* () {
           const { admin } = yield* AdminRequest
-          const wrapping = yield* Effect.serviceOption(Wrapping)
-          if (Option.isNone(wrapping)) return yield* new Conflict({ error: "no_wrapping_key" })
-          return yield* backfill(admin).pipe(Effect.provideService(Wrapping, wrapping.value))
+          const environment_id = yield* configuredId(payload.bundle)
+          return yield* rotateDataKey({ bundle: payload.bundle, environment_id, actor: admin })
+        }),
+      )
+      .handle("rewrap", () =>
+        Effect.gen(function* () {
+          const { admin } = yield* AdminRequest
+          if (!(yield* Wrapping).previous) {
+            return yield* new Conflict({ error: "no_previous_wrapping_key" })
+          }
+          return yield* rewrapDataKeys(admin)
         }),
       )
       // Digests, never values (src/verify.ts).
       .handle("verify", () =>
         Effect.gen(function* () {
           const { env } = yield* AdminRequest
-          const wrapping = yield* Effect.serviceOption(Wrapping)
-          if (Option.isNone(wrapping) || !env.PORTONA_WRAPPING_KEY) {
-            return yield* new Conflict({ error: "no_wrapping_key" })
-          }
-          const key = yield* importVerifyKey(env.PORTONA_WRAPPING_KEY)
+          const key = yield* importVerifyKey(env.PORTONA_WRAPPING_KEY ?? "")
           return {
-            keyId: (yield* MasterKeys).current.id,
-            wrappingKeyId: wrapping.value.id,
-            ...(yield* verifySecrets(key).pipe(Effect.provideService(Wrapping, wrapping.value))),
+            wrappingKeyId: (yield* Wrapping).current.id,
+            ...(yield* verifySecrets(key)),
           }
-        }),
-      )
-      .handle("reencrypt", () =>
-        Effect.gen(function* () {
-          // A row that fails to decrypt is a broken broker: a 500, as before.
-          return yield* Effect.orDie(reencryptSecrets((yield* AdminRequest).admin))
         }),
       ),
   ),

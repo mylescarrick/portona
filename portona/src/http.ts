@@ -11,7 +11,7 @@ import {
 } from "effect"
 import { AdminDenied } from "./access"
 import { BundleName, SecretName } from "./config"
-import { importMasterKey, importWrappingKey, MasterKeys, Wrapping } from "./crypto"
+import { importWrappingKey, Wrapping } from "./crypto"
 import { exchange } from "./exchange"
 import { Access, loadAccess } from "./policies"
 import { JwksUnavailable, Refused } from "./refusal"
@@ -22,33 +22,24 @@ import { Jwks, RemoteJwks } from "./token"
 export const MAX_BODY_BYTES = 16 * 1024
 export const MAX_NAMES = 64
 
-// `environment` names what to fetch; `bundle` is its older name, and a
-// request sends exactly one. With `names`, only those secrets are fetched.
+// `environment` names what to fetch. With `names`, only those secrets are
+// fetched.
 export const ExchangeRequest = Schema.Struct({
-  environment: Schema.optionalKey(BundleName),
-  bundle: Schema.optionalKey(BundleName),
+  environment: BundleName,
   names: Schema.optionalKey(
     Schema.Array(SecretName).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_NAMES)),
   ),
-}).check(
-  Schema.makeFilter((body) => (body.environment === undefined) !== (body.bundle === undefined), {
-    expected: "exactly one of environment and bundle",
-  }),
-)
+})
 
-// What the Worker's bindings provide to the exchange. Access configuration
-// that fails to validate fails every exchange closed, with a 500.
-// BROKER_MASTER_KEY_PREVIOUS is set only while rotating the master key, and
-// PORTONA_MAINTENANCE only while recovering, so neither is declared in the
-// config.
-// PORTONA_POLICIES and PORTONA_ACCESS are each optional: a deployment may
-// use either or both. PORTONA_WRAPPING_KEY is set by `portona-keys init`,
-// outside the config, like the master keys.
-export type PortonaEnv = Omit<Env, "PORTONA_POLICIES" | "PORTONA_ACCESS"> & {
-  readonly PORTONA_POLICIES?: unknown
+// What the Worker's bindings provide. Access configuration that fails to
+// validate fails every exchange closed, with a 500. PORTONA_WRAPPING_KEY is
+// set by `portona-keys init`, outside the deploy, and
+// PORTONA_WRAPPING_KEY_PREVIOUS only while rotating it; PORTONA_MAINTENANCE
+// only while recovering. None is declared in the stack.
+export type PortonaEnv = Omit<Env, "PORTONA_ACCESS"> & {
   readonly PORTONA_ACCESS?: unknown
-  readonly BROKER_MASTER_KEY_PREVIOUS?: string
   readonly PORTONA_WRAPPING_KEY?: string
+  readonly PORTONA_WRAPPING_KEY_PREVIOUS?: string
   readonly PORTONA_MAINTENANCE?: string
 }
 
@@ -89,68 +80,50 @@ export const readCapped = (request: Request, max: number) =>
 // imported, so logging or printing the config never shows them. An empty
 // value counts as unset.
 export const PortonaKeys = Config.all({
-  master: Config.Redacted("BROKER_MASTER_KEY"),
-  previousMaster: Config.option(Config.Redacted("BROKER_MASTER_KEY_PREVIOUS")),
-  wrapping: Config.option(Config.Redacted("PORTONA_WRAPPING_KEY")),
-  audience: Config.option(Config.String("BROKER_AUDIENCE")),
+  wrapping: Config.Redacted("PORTONA_WRAPPING_KEY"),
+  previousWrapping: Config.option(Config.Redacted("PORTONA_WRAPPING_KEY_PREVIOUS")),
+  audience: Config.String("BROKER_AUDIENCE"),
 })
-const keysFor = (env: PortonaEnv) => PortonaKeys.parse(ConfigProvider.fromUnknown(env))
 
-export const masterKeysFor = (env: PortonaEnv) =>
+// The wrapping keys. Without PORTONA_WRAPPING_KEY the Worker can neither
+// store nor read a secret, so every exchange and admin request fails with a
+// 500 until `portona-keys init` sets it.
+export const wrappingFor = (env: PortonaEnv) =>
   Layer.effect(
-    MasterKeys,
+    Wrapping,
     Effect.gen(function* () {
-      const keys = yield* keysFor(env)
-      const current = yield* importMasterKey(Redacted.value(keys.master))
-      const previous = Option.isSome(keys.previousMaster)
-        ? yield* importMasterKey(Redacted.value(keys.previousMaster.value))
+      const keys = yield* PortonaKeys.parse(ConfigProvider.fromUnknown(env))
+      const current = yield* importWrappingKey(Redacted.value(keys.wrapping), keys.audience)
+      const previous = Option.isSome(keys.previousWrapping)
+        ? yield* importWrappingKey(Redacted.value(keys.previousWrapping.value), keys.audience)
         : undefined
+      if (previous?.id === current.id) {
+        return yield* Effect.die(new Error("PORTONA_WRAPPING_KEY_PREVIOUS is the current key"))
+      }
       return { current, previous }
     }),
   )
 
-// The wrapping key, for admin writes and the backfill, or no Wrapping service
-// when PORTONA_WRAPPING_KEY is unset.
-export const wrappingFor = (env: PortonaEnv) =>
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const keys = yield* keysFor(env)
-      if (Option.isNone(keys.wrapping)) return Layer.empty
-      if (Option.isNone(keys.audience))
-        return yield* Effect.die(new Error("BROKER_AUDIENCE is not set"))
-      const key = yield* importWrappingKey(Redacted.value(keys.wrapping.value))
-      return Layer.succeed(Wrapping, { ...key, audience: keys.audience.value })
-    }),
-  )
-
-// For exchanges, the wrapping key if it loads, or none: they then read legacy
-// rows, so a wrapping key problem can't stop them.
-const optionalWrapping = (env: PortonaEnv) =>
-  Layer.catchCause(wrappingFor(env), (cause) => {
-    console.error("wrapping key unavailable; exchanges read legacy rows", Cause.pretty(cause))
-    return Layer.empty
-  })
-
 export const servicesFor = (env: PortonaEnv) =>
   Layer.mergeAll(
     Layer.succeed(Db, env.DB),
-    Layer.effect(Access, loadAccess(env.PORTONA_POLICIES, env.PORTONA_ACCESS)),
-    masterKeysFor(env),
+    Layer.effect(Access, loadAccess(env.PORTONA_ACCESS)),
+    wrappingFor(env),
   )
 
 // The exchange's services, built once for each env. In a Worker, env is the
 // same object for the life of an isolate, so warm requests reuse the imported
-// master and wrapping keys and the decoded access configuration. A failed
-// build stays failed for the isolate, as it would on every request anyway; a
-// new deploy (new secrets or config) starts new isolates.
+// wrapping keys and the decoded access configuration. A failed build stays
+// failed for the isolate, as it would on every request anyway; a new deploy
+// (new secrets or config) starts new isolates.
 const exchangeRuntimes = new WeakMap<
   PortonaEnv,
-  ManagedRuntime.ManagedRuntime<Db | Access | MasterKeys, unknown>
+  ManagedRuntime.ManagedRuntime<Db | Access | Wrapping, unknown>
 >()
 const exchangeServices = (env: PortonaEnv) => {
   let runtime = exchangeRuntimes.get(env)
   if (!runtime) {
-    runtime = ManagedRuntime.make(optionalWrapping(env).pipe(Layer.provideMerge(servicesFor(env))))
+    runtime = ManagedRuntime.make(servicesFor(env))
     exchangeRuntimes.set(env, runtime)
   }
   return runtime.contextEffect
@@ -230,10 +203,10 @@ export const handleExchange = (
     ).pipe(Effect.option)
     if (body._tag === "None") return json(400, { error: "bad_request" })
 
-    const { environment, bundle, names } = body.value
+    const { environment, names } = body.value
     const result = yield* exchange({
       token,
-      environment: (environment ?? bundle)!,
+      environment,
       names: names && [...new Set(names)],
       audience: env.BROKER_AUDIENCE,
     }).pipe(Effect.provide(jwks), Effect.provide(yield* exchangeServices(env)))

@@ -1,16 +1,16 @@
 import { Schema } from "effect"
 
-// The deployment's access policies, passed to the Worker as the
-// PORTONA_POLICIES JSON binding. A deployment repository writes them as code
-// and types them with `satisfies Policies`; `portona-assemble` and the Worker
-// both validate them with this schema.
+// The deployment's access configuration, passed to the Worker as the
+// PORTONA_ACCESS JSON binding. A deployment repository writes it as code and
+// types it with `satisfies Access`; `portona/stack` and the Worker both
+// validate it with this schema.
 
-// Bundles are namespaced by owner, such as "outlearn/sync".
+// Environment names are namespaced by owner, such as "outlearn/sync".
 export const BundleName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/),
 )
 
-// A bundle for Amp workload tokens. Every claim must match exactly. user_id
+// A principal for Amp workload tokens. Every claim must match exactly. user_id
 // and project_id are required, so a policy can never admit every Amp user or
 // every project, and token_use must be "exchanged".
 export const AmpPolicy = Schema.Struct({
@@ -23,7 +23,7 @@ export const AmpPolicy = Schema.Struct({
 })
 export type AmpPolicy = typeof AmpPolicy.Type
 
-// A bundle for GitHub Actions jobs. Every claim must match exactly: the
+// A principal for GitHub Actions jobs. Every claim must match exactly: the
 // repository and its owner by immutable ID, the branch, the GitHub
 // environment, the calling workflow file at that ref, and the event. Pull
 // request events can never match, and jobs in reusable workflows are refused
@@ -44,16 +44,6 @@ export const GitHubActionsPolicy = Schema.Struct({
 // A policy is a principal: an issuer and the claims its tokens must match.
 export const Policy = Schema.Union([AmpPolicy, GitHubActionsPolicy])
 export type Policy = typeof Policy.Type
-
-// PORTONA_POLICIES, the original form: each bundle admits one principal to all
-// its secrets. Each policy works as an environment-wide grant with the ID
-// "policy:<bundle>" (see src/policies.ts).
-export const Policies = Schema.Record(BundleName, Policy)
-export type Policies = typeof Policies.Encoded
-
-// Unknown keys are errors, not ignored: a misspelt claim must not silently
-// drop a check and widen access.
-export const decodePolicies = Schema.decodeUnknownEffect(Policies, { onExcessProperty: "error" })
 
 // Secrets become environment variables, so their names must be valid ones.
 export const SecretName = Schema.String.check(Schema.isPattern(/^[A-Z_][A-Z0-9_]{0,127}$/))
@@ -130,6 +120,8 @@ export const Access = Schema.Struct({
 )
 export type Access = typeof Access.Encoded
 
+// Unknown keys are errors, not ignored: a misspelt claim must not silently
+// drop a check and widen access.
 export const decodeAccess = Schema.decodeUnknownEffect(Access, { onExcessProperty: "error" })
 
 // Who may use the admin pages, passed as the PORTONA_ADMIN JSON binding.

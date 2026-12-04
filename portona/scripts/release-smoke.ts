@@ -1,24 +1,21 @@
 #!/usr/bin/env bun
 // Smoke-tests a packed release the way a deployment uses it: installs the
-// tarball into a scratch deployment repository, assembles each mode of a
-// synthetic cloudflare.config.ts with portona-assemble, checks what each mode
-// got, then runs the assembled staging Worker in workerd for /healthz and one
-// exchange. release.yml runs it before publishing.
+// tarball into a scratch deployment repository, declares a stage with
+// portona/stack and checks what it would deploy, then runs the release's
+// Worker in workerd with the bindings the stack declares, for /healthz and
+// exchanges. release.yml runs it before publishing.
 //
 //   bun run build:release && bun pm pack
 //   bun scripts/release-smoke.ts portona-<version>.tgz
 import { Glob } from "bun"
-import { Effect, Layer } from "effect"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import packageJson from "../package.json" with { type: "json" }
-import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setSecret } from "../src/store"
 import { AMP_ISSUER } from "../src/token"
-import { jwk, sign, TEST_ACCESS, TEST_POLICIES, validClaims } from "../test/issuer"
+import { jwks, seed, sign, TEST_ACCESS, validClaims } from "../test/issuer"
 
 const tarball = process.argv[2]
 if (!tarball || process.argv.includes("--help")) {
@@ -50,53 +47,11 @@ try {
       type: "module",
       dependencies: {
         portona: `file:${resolve(tarball)}`,
-        cf: packageJson.devDependencies.cf,
         alchemy: packageJson.devDependencies.alchemy,
         "@alchemy.run/cloudflare": packageJson.devDependencies["@alchemy.run/cloudflare"],
         "@effect/platform-node": packageJson.devDependencies["@effect/platform-node"],
       },
     }),
-  )
-  await Bun.write(
-    join(dir, "cloudflare.config.ts"),
-    `import { bindings, defineConfig, triggers } from "cf/config"
-import type { Access, AdminConfig, Policies } from "portona/config"
-
-const policies = ${JSON.stringify(TEST_POLICIES)} satisfies Policies
-const access = ${JSON.stringify(TEST_ACCESS)} satisfies Access
-
-export default defineConfig(({ mode }) => ({
-  worker: {
-    name: mode === "staging" ? "smoke-staging" : "smoke",
-    compatibilityDate: "2025-01-01",
-    triggers: [triggers.scheduled({ schedule: "17 3 * * *" })],
-    env: {
-      DB: bindings.d1({ name: \`smoke-\${mode}\` }),
-      BACKUPS: bindings.r2({ name: \`smoke-\${mode}-backups\` }),
-      BROKER_AUDIENCE: bindings.text(\`urn:smoke:\${mode}\`),
-      BROKER_MASTER_KEY: bindings.secret(),
-      EXCHANGE_RATE_LIMIT: bindings.rateLimit({ namespace: "1", simple: { limit: 30, period: 60 } }),
-      PORTONA_POLICIES: bindings.json(
-        mode === "invalid"
-          ? { "acme/sync": { ...policies["acme/sync"], claims: { projectid: "x" } } }
-          : policies,
-      ),
-      // Production uses PORTONA_POLICIES alone, as a deployment from before
-      // 0.4 does; staging adds environments and grants.
-      ...(mode === "staging" ? { PORTONA_ACCESS: bindings.json(access) } : {}),
-      ...(mode === "staging"
-        ? {
-            PORTONA_ADMIN: bindings.json({
-              teamDomain: "https://smoke.cloudflareaccess.com",
-              audience: "smoke-aud",
-              emails: ["admin@smoke.test"],
-            } satisfies AdminConfig),
-          }
-        : {}),
-    },
-  },
-}))
-`,
   )
   const install = run(["bun", "install"], dir)
   check(install.code === 0, `installed ${tarball}`, install.output)
@@ -107,42 +62,18 @@ export default defineConfig(({ mode }) => ({
     "the release ships its migrations",
   )
   const prebuilt = join(pkg, "dist/worker")
-  const out = join(dir, ".cloudflare/output/v1/workers/default")
   const prebuiltConfig = (await Bun.file(join(prebuilt, "worker.config.json")).json()) as {
     compatibilityDate: string
-  }
-  const files = (root: string) => [...new Glob("**/*").scanSync(root)].sort()
-
-  type Assembled = {
-    name: string
-    compatibilityDate: string
     compatibilityFlags: Array<string>
-    env: Record<string, { type: string; value?: unknown; name?: string }>
   }
-  const assembled: Record<string, Assembled> = {}
-  for (const mode of ["production", "staging"]) {
-    const result = run(["bunx", "portona-assemble", "--mode", mode], dir)
-    check(result.code === 0, `assembled mode ${mode}`, result.output)
-    const config = (await Bun.file(join(out, "worker.config.json")).json()) as Assembled
-    assembled[mode] = config
-    check(
-      config.name === (mode === "staging" ? "smoke-staging" : "smoke") &&
-        config.env.DB?.name === `smoke-${mode}` &&
-        config.env.BROKER_AUDIENCE?.value === `urn:smoke:${mode}` &&
-        "PORTONA_ADMIN" in config.env === (mode === "staging") &&
-        "PORTONA_ACCESS" in config.env === (mode === "staging"),
-      `mode ${mode} has its own name and bindings`,
-    )
-    check(
-      config.compatibilityDate === prebuiltConfig.compatibilityDate,
-      `mode ${mode} keeps the prebuilt compatibility date`,
-    )
-    check(
-      JSON.stringify(files(join(out, "bundle"))) ===
-        JSON.stringify(files(join(prebuilt, "bundle"))) && files(join(out, "assets")).length > 0,
-      `mode ${mode} ships the prebuilt bundle and its assets`,
-    )
-  }
+  check(
+    prebuiltConfig.compatibilityFlags.includes("webcrypto_modern_algorithms"),
+    "the release's Worker can verify ML-DSA signatures",
+  )
+  check(
+    !run(["ls", join(pkg, "bin")], dir).output.includes("portona-assemble"),
+    "the release no longer ships portona-assemble",
+  )
 
   const retire = run(["bunx", "portona-ledger", "retire", "acme/app", "--by", "smoke"], dir)
   check(
@@ -184,8 +115,8 @@ const resources: Record<string, any> = {}
 await Effect.runPromise(
   (Portona({
     name: "smoke",
-    audience: "urn:smoke",
-    access: ${JSON.stringify(TEST_ACCESS)},
+    audience: "urn:smoke:staging",
+    access: JSON.parse(await Bun.file(process.argv[2]).text()),
     rateLimit: { namespaceId: 1 },
   }) as any).pipe(
     Effect.provideService(Stack, { name: "smoke", stage: "smoke", resources, bindings: {}, actions: {} }),
@@ -197,58 +128,75 @@ console.log(JSON.stringify({
   assets: worker.assets,
   migrations: resources.Database.Props.migrations.dir,
   date: worker.compatibility.date,
+  flags: worker.compatibility.flags,
+  audience: worker.env.BROKER_AUDIENCE,
+  access: worker.env.PORTONA_ACCESS,
 }))
 `,
   )
-  const declared = run(["bun", "declare.ts"], dir)
+  await Bun.write(join(dir, "access.json"), JSON.stringify(TEST_ACCESS))
+  const declared = run(["bun", "declare.ts", "access.json"], dir)
   check(declared.code === 0, "portona/stack declares a stage", declared.output)
   const stack = JSON.parse(declared.output.trim().split("\n").pop()!) as {
     main: string
     assets: string
     migrations: string
     date: string
+    flags: Array<string>
+    audience: string
+    access: typeof TEST_ACCESS
   }
   check(
     resolve(dir, stack.main) === join(prebuilt, "bundle/index.js") &&
       resolve(dir, stack.assets) === join(prebuilt, "assets") &&
       resolve(dir, stack.migrations) === join(pkg, "migrations") &&
-      stack.date === prebuiltConfig.compatibilityDate,
+      stack.date === prebuiltConfig.compatibilityDate &&
+      JSON.stringify(stack.flags) === JSON.stringify(prebuiltConfig.compatibilityFlags),
     "portona/stack deploys the release's bundle, assets and migrations",
     declared.output,
   )
 
-  const invalid = run(["bunx", "portona-assemble", "--mode", "invalid"], dir)
-  check(
-    invalid.code !== 0 && invalid.output.includes("invalid access configuration"),
-    "a misspelt policy claim stops portona-assemble",
+  const grant = Object.values(TEST_ACCESS.grants)[0]
+  await Bun.write(
+    join(dir, "invalid.json"),
+    JSON.stringify({ ...TEST_ACCESS, grants: { bad: { ...grant, notes: "misspelt" } } }),
   )
+  const invalid = run(["bun", "declare.ts", "invalid.json"], dir)
+  check(invalid.code !== 0, "portona/stack refuses an access configuration the Worker would")
 
-  // The staging Worker as assembled, in workerd, with its own bindings.
-  const { env } = assembled.staging
-  const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+  // The release's Worker, in workerd, with the bindings the stack declares.
+  const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
   const modules: Record<string, { type: "esm"; contents: string }> = {}
-  for (const file of new Glob("**/*.js").scanSync(join(out, "bundle"))) {
-    modules[file] = { type: "esm", contents: await Bun.file(join(out, "bundle", file)).text() }
+  for (const file of new Glob("**/*.js").scanSync(join(prebuilt, "bundle"))) {
+    modules[file] = { type: "esm", contents: await Bun.file(join(prebuilt, "bundle", file)).text() }
   }
   const mf = new Miniflare({
     workers: [
       {
         config: {
           name: "smoke",
-          compatibilityDate: assembled.staging.compatibilityDate,
-          compatibilityFlags: assembled.staging.compatibilityFlags,
+          compatibilityDate: stack.date,
+          compatibilityFlags: stack.flags,
           manifest: { mainModule: "index.js", modules },
           env: {
-            ...env,
-            BROKER_MASTER_KEY: { type: "text", value: masterKey },
-          } as never,
+            DB: { type: "d1" },
+            BACKUPS: { type: "r2" },
+            BROKER_AUDIENCE: { type: "text", value: stack.audience },
+            PORTONA_ACCESS: { type: "json", value: stack.access },
+            EXCHANGE_RATE_LIMIT: {
+              type: "rate-limit",
+              namespace: "1",
+              simple: { limit: 30, period: 60 },
+            },
+            PORTONA_WRAPPING_KEY: { type: "text", value: wrappingKey },
+          },
         },
         dev: {
           outboundService: {
             type: "fetcher",
             handler: (request) =>
               request.url === `${AMP_ISSUER}/jwks.json`
-                ? MiniflareResponse.json({ keys: [jwk] })
+                ? MiniflareResponse.json(jwks)
                 : new MiniflareResponse("not found", { status: 404 }),
           },
         },
@@ -267,26 +215,19 @@ console.log(JSON.stringify({
           .map((s) => db.prepare(s)),
       )
     }
-    await Effect.runPromise(
-      Effect.andThen(
-        setSecret({ bundle: "acme/sync", name: "SMOKE", value: "smoke-1", actor: "smoke" }),
-        setSecret({ bundle: "webapp/staging", name: "TWILIO_SID", value: "sid-1", actor: "smoke" }),
-      ).pipe(
-        Effect.provide(
-          Layer.merge(
-            Layer.succeed(Db, db),
-            Layer.effect(
-              MasterKeys,
-              Effect.map(importMasterKey(masterKey), (current) => ({ current })),
-            ),
-          ),
-        ),
-      ),
+    await seed(
+      db,
+      wrappingKey,
+      [
+        ["acme/sync", "SMOKE", "smoke-1"],
+        ["webapp/staging", "TWILIO_SID", "sid-1"],
+      ],
+      stack.audience,
     )
     const url = await mf.ready
     check((await fetch(new URL("/healthz", url))).status === 200, "/healthz answers 200")
-    const exchange = async (body: unknown) => {
-      const token = await sign({ ...validClaims(Date.now()), aud: "urn:smoke:staging" })
+    const exchange = async (body: unknown, key: "issuer" | "pq" = "issuer") => {
+      const token = await sign({ ...validClaims(Date.now()), aud: stack.audience }, { key })
       const response = await fetch(new URL("/v1/exchange", url), {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -295,15 +236,20 @@ console.log(JSON.stringify({
       const json = await response.json<{ secrets?: Record<string, string> }>()
       return { status: response.status, secrets: json.secrets }
     }
-    const legacy = await exchange({ bundle: "acme/sync" })
+    const whole = await exchange({ environment: "acme/sync" })
     check(
-      legacy.status === 200 && legacy.secrets?.SMOKE === "smoke-1",
-      "the assembled Worker grants an exchange its policy allows",
+      whole.status === 200 && whole.secrets?.SMOKE === "smoke-1",
+      "the Worker grants an environment its grant allows",
     )
     const granted = await exchange({ environment: "webapp/staging", names: ["TWILIO_SID"] })
     check(
       granted.status === 200 && granted.secrets?.TWILIO_SID === "sid-1",
-      "the assembled Worker grants a named secret its PORTONA_ACCESS grant allows",
+      "the Worker grants a named secret its grant allows",
+    )
+    const pq = await exchange({ environment: "acme/sync" }, "pq")
+    check(
+      pq.status === 200 && pq.secrets?.SMOKE === "smoke-1",
+      "the Worker accepts an ML-DSA-65 token",
     )
   } finally {
     await mf.dispose()
