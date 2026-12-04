@@ -1,0 +1,71 @@
+---
+version: v0.7.0
+date: 2026-12-04T01:00:00Z # set when the tag is pushed
+title: A clean slate, post-quantum ready
+summary: One key chain under an age post-quantum escrow, ML-DSA token signatures, deployments declared with Alchemy, and a fresh schema, after the December 2026 CISA and NSA statement on cryptography.
+---
+
+## Upgrading
+
+v0.7.0 doesn't upgrade an earlier deployment: it starts afresh. Tear the old stage down and create
+a new one; earlier databases, backups and escrows are not read.
+
+1. Replace the deployment repository's `portona-recipients.pub` with age post-quantum recipients
+   (`age1pq1…`, from `age-keygen -pq`). RSA SSH keys are refused.
+2. Declare each stage in `alchemy.run.ts` with `portona/stack`, and remove `cloudflare.config.ts`'s
+   bindings, `portona-assemble` and any `PORTONA_POLICIES`. Every environment in `access.ts` needs
+   an ID.
+3. Deploy, run `portona-keys init`, then set each secret again from the admin page.
+
+See [Deploying your own](/deploying/) and [Wrapping key escrow](/wrapping-key-escrow/).
+
+## One key chain
+
+Each environment's secrets are encrypted under its own data key, and every data key is wrapped by
+the Worker's one secret, `PORTONA_WRAPPING_KEY`. The master key, the parallel copies and the
+backfill are gone. The Keys page shows which wrapping key each data key is under and rotates a data
+key per environment; after `portona-keys rotate`, Re-wrap moves every data key onto the new wrapping
+key. See [Rotating keys](/rotating-keys/).
+
+![The Keys page mid-rotation: two wrapping keys, current and previous, with Re-wrap, and each environment's data key with Rotate](./v0.7.0/desktop-keys-rotating.png)
+
+![The Keys page on a phone, with each environment's Rotate button in reach](./v0.7.0/phone-keys-rotating.png)
+
+## A post-quantum escrow
+
+`portona-keys` now escrows the wrapping key with [age](https://age-encryption.org) to post-quantum
+recipients (ML-KEM-768 with X25519), so an escrow recorded today can't be opened later by a quantum
+computer. `portona-keys recover` opens it with an age identity, and so does `age -d` itself. The
+escrow binds its account, Worker and key id, and recovery checks them.
+
+## ML-DSA token signatures
+
+Issuer and Cloudflare Access tokens may now be signed with ML-DSA (FIPS 204) as well as RS256, so
+Portona accepts them once an issuer moves. The Worker turns on the `webcrypto_modern_algorithms`
+compatibility flag for it. Every other algorithm is still refused.
+
+## Deployments declared with Alchemy
+
+`portona/stack` declares a stage's Worker, database, backup bucket, rate limit, cron and admin
+Access application with [Alchemy](https://alchemy.run), and deploys the release's Worker unchanged.
+It protects the Worker, the database and the bucket from deletion or replacement, keeps Access on
+`/admin` only, and never declares a key. It replaces `portona-assemble`.
+
+## Cheaper exchanges, and the admin page on Effect UI
+
+`/v1/exchange` goes straight from the router to the exchange, and each isolate loads its keys and
+access configuration once. A fresh isolate's first refusal costs about half the CPU it did in
+v0.6.5, and warm exchanges about a quarter less. A request to `/v1/exchange` with any method but
+POST answers 405 with `Allow: POST`.
+
+The admin page is now an [Effect UI](https://effect.website/docs/v4/onboarding) app over the typed
+admin API, and React and TanStack Start have left the Worker: its JavaScript falls from 2,200 KB to
+1,270 KB. A secret's value stays wrapped in the page, and the form forgets it once sent.
+
+![The Environments view: the stat strip, a notice naming the current wrapping key, and each environment's grants and secrets](./v0.7.0/desktop-environments.png)
+
+## Backups
+
+Backups are format 3: the ledger, the wrapped data keys, the secrets and the federations.
+`portona-restore` restores a secret only beside the exact data key it was encrypted with. See
+[Backups and recovery](/backups-and-recovery/).
