@@ -87,8 +87,9 @@ handler: it sends `/v1/exchange` straight to `src/http.ts`, and the admin page i
 - The daily cron (`scheduled` in `src/server.ts`) backs up to R2 and prunes; `src/backup.ts` owns
   the backup format and `bin/portona-restore.ts` turns a backup into a `cf d1 query --batch` file.
   The backup is one snapshot (format 3), read in one batch: the ledger, `data_keys`, `secrets` and
-  federations. A restore reads format 3 only; v0.7.0 started afresh. It never restores a data key
-  or secret of a retired environment ID, restores a secret only beside the exact data key it was
+  federations. A restore reads format 3 only; v0.7.0 started afresh. It restores a data key,
+  secret or federation only where the target ledger holds the backup's exact ID and name live, so
+  nothing lands as an orphan for a later registration to adopt, restores a secret only beside the exact data key it was
   encrypted with, and makes a restored data key `decrypt_only` when the environment already has an
   active one. When a later release changes the format, keep reading format 3 and freeze a fixture
   of it in `test/fixtures`.
@@ -122,7 +123,10 @@ AES-256-GCM with authenticated data binding audience, environment ID, version an
 data key per environment is `active`; `POST /admin/api/rotate` makes a new one and re-encrypts the
 environment's secrets onto it, and `POST /admin/api/rewrap` re-wraps every data key under the
 current wrapping key while `PORTONA_WRAPPING_KEY_PREVIOUS` is set. Neither may overwrite a newer
-write.
+write, and every write under a data key (`setSecret`, a rotation's re-encrypt) applies only while
+that data key is still `active`, in the same statement, so a rotation can never delete the key a
+write committed under. Completion of a wrapping-key rotation is counted in data keys
+(`listWrappingKeyIds`), never inferred from secrets: an environment with no secrets still has one.
 
 `bin/portona-keys.ts` creates (`init`), rotates (`rotate`) and recovers (`recover`) the wrapping
 key. From a clean checkout at `origin/main`, it encrypts the key with age (`age-encryption`, in
@@ -134,7 +138,9 @@ It needs no password manager, so an agent with a cf login and push access can ru
 to `cf` on stdin, never as arguments, are never printed, and cf's output is never relayed. Never
 let a key reach a Worker before origin holds its escrow, never overwrite or delete an escrow, and
 never replace a wrapping key except through `rotate`, which keeps the old one as
-`PORTONA_WRAPPING_KEY_PREVIOUS`. Tests open escrows with the real `age` binary, pinned by hash in
+`PORTONA_WRAPPING_KEY_PREVIOUS`. `rotate` takes the live key id from the Keys view (`--current`;
+cf lists secret names only) and accepts only the escrow committed on `origin/main` that names it.
+`recover` refuses a key that isn't 32 bytes or an escrow of another binding. Tests open escrows with the real `age` binary, pinned by hash in
 `.agents/setup` and CI. The docs pages `wrapping-key-escrow.mdx` and `rotating-keys.md` describe
 the flows, with the escrow diagram (`site/src/components/EscrowDiagram.astro`); change them with
 the code.

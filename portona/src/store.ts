@@ -256,6 +256,10 @@ export const listAudit = Effect.fnUntraced(function* (before: number | undefined
 })
 
 const LIVE = "exists (select 1 from environments where id = ? and name = ? and retired_at is null)"
+// The data key a write encrypted under is still the environment's active one,
+// so a rotation that moved on meanwhile can't strand the write.
+const STILL_ACTIVE =
+  "exists (select 1 from data_keys where environment_id = ? and version = ? and state = 'active')"
 
 // The environment's active data key, unwrapped, creating its first one if it
 // has none. The environment must be live in the ledger under this name, so a
@@ -316,9 +320,10 @@ export class WriteConflict extends Schema.TaggedError<WriteConflict>()("WriteCon
 
 // Encrypts and stores a value as the next version of its secret, under the
 // environment's active data key. The write applies only if the version is
-// still the one read and the environment is still live under this name, and
-// its audit row is written in the same transaction only if it applied; a lost
-// race retries with the new version.
+// still the one read, the environment is still live under this name and the
+// data key is still active, and its audit row is written in the same
+// transaction only if it applied; a lost race (a newer version, or a rotation
+// that made a new data key) retries with the current version and data key.
 export const setSecret = Effect.fnUntraced(function* (input: {
   readonly bundle: string
   readonly environment_id: string
@@ -327,8 +332,8 @@ export const setSecret = Effect.fnUntraced(function* (input: {
   readonly actor: string
 }) {
   const db = yield* Db
-  const dataKey = yield* activeDataKey(input.environment_id, input.bundle)
   for (let attempt = 0; attempt < 5; attempt++) {
+    const dataKey = yield* activeDataKey(input.environment_id, input.bundle)
     const current = yield* Effect.promise(() =>
       db
         .prepare("select version from secrets where environment_id = ? and name = ?")
@@ -348,7 +353,7 @@ export const setSecret = Effect.fnUntraced(function* (input: {
           .prepare(
             `insert into secrets (environment_id, name, version, data_key_version, iv, ciphertext,
                updated_at, updated_by)
-             select ?, ?, ?, ?, ?, ?, ?, ? where ${LIVE}
+             select ?, ?, ?, ?, ?, ?, ?, ? where ${LIVE} and ${STILL_ACTIVE}
              on conflict (environment_id, name) do update set
                version = excluded.version, data_key_version = excluded.data_key_version,
                iv = excluded.iv, ciphertext = excluded.ciphertext,
@@ -366,6 +371,8 @@ export const setSecret = Effect.fnUntraced(function* (input: {
             input.actor,
             input.environment_id,
             input.bundle,
+            input.environment_id,
+            dataKey.version,
             current?.version ?? null,
           ),
         auditStatement(
@@ -527,7 +534,8 @@ export const rotateDataKey = Effect.fnUntraced(function* (input: {
         db
           .prepare(
             `update secrets set data_key_version = ?, iv = ?, ciphertext = ?
-             where environment_id = ? and name = ? and version = ? and data_key_version = ? and iv = ?`,
+             where environment_id = ? and name = ? and version = ? and data_key_version = ? and iv = ?
+               and ${STILL_ACTIVE}`,
           )
           .bind(
             target.version,
@@ -538,6 +546,8 @@ export const rotateDataKey = Effect.fnUntraced(function* (input: {
             row.version,
             row.data_key_version,
             row.iv,
+            row.environment_id,
+            target.version,
           ),
         auditStatement(
           db,

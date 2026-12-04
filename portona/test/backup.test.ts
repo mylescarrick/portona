@@ -68,6 +68,7 @@ const readAll = (env: typeof ONE) =>
 const source = await startMiniflare()
 const emptyTarget = await startMiniflare()
 const inPlaceTarget = await startMiniflare()
+const renamedTarget = await startMiniflare()
 const taken = await Effect.runPromise(
   Effect.gen(function* () {
     yield* TestClock.setTime(TEST_START)
@@ -225,6 +226,34 @@ effect(
       expect(yield* readAll(ONE).pipe(Effect.provide(keys))).toEqual({ "LOCAL@1": "local" })
       expect(yield* readAll(TWO).pipe(Effect.provide(keys))).toEqual({
         "TOKEN@1": "third-plaintext",
+      })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a restore leaves no rows for an environment whose name the target gives another ID",
+  () =>
+    Effect.gen(function* () {
+      const { db } = renamedTarget
+      // The target's ledger has acme/other under a new ID, so the backup's
+      // ledger row for it is skipped.
+      yield* recordEnvironment("env_acmeothernew", TWO.bundle).pipe(Effect.provideService(Db, db))
+      yield* runBatch(db, (yield* Effect.promise(() => restoreWithCli(taken.text))).batch)
+      const count = (table: string) =>
+        Effect.promise(() =>
+          db
+            .prepare(`select count(*) as n from ${table} where environment_id = ?`)
+            .bind(TWO.environment_id)
+            .first<{ n: number }>()
+            .then((r) => r?.n),
+        )
+      for (const table of ["data_keys", "secrets", "federations"]) {
+        expect(yield* count(table)).toBe(0)
+      }
+      expect(yield* readAll(ONE).pipe(Effect.provide(keysFor(db, wrapTwo, wrapOne)))).toEqual({
+        "NEW_TOKEN@1": "new-plaintext ✓",
+        "OLD_TOKEN@1": "old-plaintext",
       })
     }),
   Layer.empty,

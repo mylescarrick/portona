@@ -10,6 +10,7 @@ import {
   deleteFederation,
   deleteSecret,
   listActiveDataKeys,
+  listWrappingKeyIds,
   listAudit,
   listFederations,
   listSecrets,
@@ -70,6 +71,7 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
           const federations = yield* listFederations()
           const ledger = yield* listLedger()
           const dataKeys = yield* listActiveDataKeys()
+          const wrappingKeys = yield* listWrappingKeyIds()
           const bundles = new Set([
             ...Object.keys(access.environments),
             ...secrets.map((s) => s.bundle),
@@ -79,6 +81,7 @@ const AdminHandlers = HttpApiBuilder.group(AdminApi, "admin", (handlers) =>
             admin,
             wrappingKeyId: current.id,
             previousWrappingKeyId: previous?.id ?? null,
+            wrappingKeys,
             maintenance: inMaintenance(env),
             bundles: [...bundles].sort().map((bundle) => {
               const environment = environmentFor(access, bundle)

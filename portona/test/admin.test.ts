@@ -450,10 +450,25 @@ describe("admin API", () => {
       ...env,
       PORTONA_WRAPPING_KEY_PREVIOUS: SEVENS,
     } as unknown as Env
+    // acme/deploy keeps a data key with no secret under it.
+    const empty = { bundle: "acme/deploy", name: "BRIEF" }
+    await call({ path: "/admin/api/set", body: { ...empty, value: "v" } })
+    await call({ path: "/admin/api/delete", body: empty })
+    const inventory = async (e: Env) =>
+      (
+        JSON.parse((await call({ env: e })).text) as {
+          wrappingKeys: Array<{ id: string; data_keys: number }>
+        }
+      ).wrappingKeys
     try {
+      expect(await inventory(rotated)).toEqual([
+        { id: WRAPPING_KEY_ID, data_keys: expect.any(Number) },
+      ])
       const forward = await call({ path, body: {}, env: rotated })
       expect(forward.status).toBe(200)
       expect(JSON.parse(forward.text)).toMatchObject({ remaining: 0 })
+      // Every data key moved, the empty environment's too.
+      expect((await inventory(rotated)).map((k) => k.id)).toEqual(["4bb06f8e4e3a7715"])
       // With the new key alone, every secret still decrypts.
       const sevensOnly = { ...env, PORTONA_WRAPPING_KEY: SEVENS }
       const verified = JSON.parse(

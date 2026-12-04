@@ -166,9 +166,10 @@ jq -r .age keys/<file>.json | age -d -i identity.txt | jq -r .key
 - **Recipients are fixed when the key is created.** Adding someone to `portona-recipients.pub`
   covers the next key, not the current one. To cover them now, rotate the wrapping key.
 - **Removing a recipient doesn't revoke them.** The escrow file stays in the repository's history,
-  so a removed recipient's identity still opens it. Treat their leaving like a lost key and
-  [rotate the wrapping key](/rotating-keys/#rotating-the-wrapping-key): the old key then opens
-  nothing new, though backups taken before the re-wrap still need it.
+  so a removed recipient's identity still opens it, and with an old backup the data keys it
+  wrapped. A re-wrap alone doesn't change those data keys. Treat their leaving like a leaked key:
+  rotate the wrapping key, re-wrap, then rotate every data key (see
+  [After a leak or a departed recipient](/rotating-keys/#after-a-leak-or-a-departed-recipient)).
 - **`origin/main` is the review.** `init` trusts whatever is on `origin/main`, so protect that
   branch: a recipient pushed there without review becomes a reader of the next key.
 - **Concurrent runs are narrowed, not excluded.** Git refuses the second of two racing pushes, and

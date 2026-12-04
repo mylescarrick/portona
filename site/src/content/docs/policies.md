@@ -139,7 +139,8 @@ Every refusal gets the same 403. The audit log records why:
 | Tokens from  | `amp orb id-token` in an Amp orb                  | A GitHub Actions job with `permissions: id-token: write`                                   |
 | A grant pins | `user_id`, `project_id`, `token_use: "exchanged"` | `repository_owner_id`, `repository_id`, `ref`, `environment`, `workflow_ref`, `event_name` |
 
-Both issuers' tokens are checked the same way: RS256 only, the issuer's own keys, the deployment's
+Both issuers' tokens are checked the same way: signed with RS256 or ML-DSA-44, -65 or -87 (FIPS
+204), and nothing else, by the issuer's own keys, the deployment's
 audience, at most a one-hour lifetime with 60 seconds of skew, and single use. A token from any
 other issuer is refused.
 

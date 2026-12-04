@@ -145,6 +145,39 @@ effect(
   layer,
 )
 
+effect(
+  "a write racing a data-key rotation lands under the new data key, never the deleted one",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* live("acme/race-set")
+      yield* set(env, "B", "b-1")
+      let raced = false
+      // The rotation runs after the write loaded data key 1, before it writes.
+      const racing = new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop !== "batch") return Reflect.get(target, prop, receiver) as unknown
+          return async (statements: D1PreparedStatement[]) => {
+            if (!raced) {
+              raced = true
+              await Effect.runPromise(
+                rotateDataKey({ ...env, actor: "admin" }).pipe(Effect.provide(withKeys(oldKey))),
+              )
+            }
+            return target.batch(statements)
+          }
+        },
+      })
+      yield* setSecret({ ...env, name: "B", value: "b-2", actor: "admin" }).pipe(
+        Effect.provide(withKeys(oldKey, undefined, racing)),
+      )
+      expect(raced).toBe(true)
+      expect(yield* read(env)).toEqual([
+        { name: "B", version: 2, data_key_version: 2, value: "b-2" },
+      ])
+    }),
+  layer,
+)
+
 // Runs a data-key rotation of one secret with `race` landing after the
 // rotation has read the row and before it writes it. Returns the result and
 // the rows afterwards.

@@ -3,7 +3,7 @@
 // rotate from the root of a clean checkout of the deployment repository.
 //
 //   portona-keys init --mode staging [--single-recipient]
-//   op read "op://<vault>/<item>/identity" | portona-keys rotate --mode staging keys/<current>.json
+//   op read "op://<vault>/<item>/identity" | portona-keys rotate --mode staging --current <key id> keys/<current>.json
 //   op read "op://<vault>/<item>/identity" | portona-keys recover keys/<file>.json --check
 //
 // init needs only a cf login that can write Workers, and push access to the
@@ -27,8 +27,11 @@
 // line, and cf's output is never relayed.
 //
 // rotate does the same, but starts from a Worker that has a wrapping key and
-// no PORTONA_WRAPPING_KEY_PREVIOUS. It first recovers the current key from
-// its escrow, with a recipient's identity read on stdin, then sets the new
+// no PORTONA_WRAPPING_KEY_PREVIOUS. --current is the key id the Worker's Keys
+// view shows: cf lists secret names only, so that view is the one source of
+// the live key's id. It first recovers the current key from its escrow, which
+// must be the file committed on origin/main and name that id, with a
+// recipient's identity read on stdin, then sets the new
 // key as PORTONA_WRAPPING_KEY and the current one as
 // PORTONA_WRAPPING_KEY_PREVIOUS in one edit. Re-wrap in the admin Keys view
 // then moves every data key to the new key, after which the previous key is
@@ -43,7 +46,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import { realpathSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { keyIdOf } from "../src/crypto"
 import { ESCROW_FORMAT, escrowTo, isEscrow, parseRecipients, recoverWith } from "../src/escrow"
@@ -69,6 +72,13 @@ const step = (run: () => Promise<void>) =>
 
 const b64 = (raw: Uint8Array) => btoa(String.fromCharCode(...raw))
 const idOf = (key: string) => keyIdOf(Uint8Array.from(atob(key), (c) => c.charCodeAt(0)))
+const is32Bytes = (key: string) => {
+  try {
+    return atob(key).length === 32
+  } catch {
+    return false
+  }
+}
 
 // Opens an escrow file with the identity on stdin, and checks the key is the
 // one it names.
@@ -78,8 +88,10 @@ const open = async (file: string) => {
     .catch(() => undefined)
   if (!isEscrow(escrow)) fail(`${file} is not a Portona escrow file (${ESCROW_FORMAT})`)
   const e = escrow as Parameters<typeof recoverWith>[0]
+  if (e.binding !== BINDING) fail(`${file} escrows ${e.binding}, not ${BINDING}`)
   const { key, fingerprint } = await recoverWith(e, await Bun.stdin.text()).catch(failWith(""))
-  const id = await idOf(key).catch(() => fail(`${file} holds no 32-byte key`))
+  if (!is32Bytes(key)) fail(`${file} holds no 32-byte key`)
+  const id = await idOf(key)
   if (id !== e.key_id) fail(`${file} decrypted to key ${id}, not ${e.key_id}`)
   return { escrow: e, key, id, fingerprint }
 }
@@ -100,7 +112,11 @@ const recover = async (file: string, check: boolean) => {
 // Creates a wrapping key, escrows it and sets it on the mode's Worker. With
 // `from`, the escrow of the Worker's current key, it rotates: the current key
 // becomes PORTONA_WRAPPING_KEY_PREVIOUS.
-const create = async (mode: string, singleRecipient: boolean, from?: string) => {
+const create = async (
+  mode: string,
+  singleRecipient: boolean,
+  from?: { file: string; id: string },
+) => {
   const root = process.cwd()
   const git = (args: Array<string>) => {
     const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" })
@@ -152,9 +168,26 @@ const create = async (mode: string, singleRecipient: boolean, from?: string) => 
   if (!parsed.success) fail(`invalid cloudflare.config.ts\n${parsed.error.message}`)
   const worker = parsed.data!.worker?.name ?? fail("cloudflare.config.ts defines no worker")
   const account = parsed.data!.accountId ?? fail("cloudflare.config.ts sets no accountId")
-  const current = from ? await open(from) : undefined
+  if (from) {
+    // The reviewed escrow, byte for byte, never a stray or edited copy.
+    const rel = relative(root, resolve(root, from.file))
+    const reviewed = rel.startsWith("..") ? undefined : git(["show", `origin/${BRANCH}:${rel}`])
+    if (
+      !reviewed ||
+      reviewed.code !== 0 ||
+      reviewed.stdout !== (await Bun.file(from.file).text())
+    ) {
+      fail(`${from.file} isn't an escrow committed on origin/${BRANCH}`)
+    }
+  }
+  const current = from ? await open(from.file) : undefined
   if (current && (current.escrow.worker !== worker || current.escrow.account !== account)) {
-    fail(`${from} escrows ${current.escrow.worker}'s key, not ${worker}'s`)
+    fail(`${from!.file} escrows ${current.escrow.worker}'s key, not ${worker}'s`)
+  }
+  if (current && current.id !== from!.id) {
+    fail(
+      `${from!.file} escrows key ${current.id}, but ${worker}'s Keys view shows ${from!.id}: pass the escrow of the live key`,
+    )
   }
 
   // cf from the deployment's own install, run from the home directory: it
@@ -262,7 +295,7 @@ const create = async (mode: string, singleRecipient: boolean, from?: string) => 
       `Escrowed to ${recipients.length} ${recipients.length === 1 ? "recipient" : "recipients"} in ${path}, pushed to origin/${BRANCH}.`,
       ...(current
         ? [
-            `Next: Re-wrap in ${worker}'s Keys view, then: cf workers secrets delete ${PREVIOUS} --worker ${worker}`,
+            `Next: Re-wrap in ${worker}'s Keys view until it reports none remaining, then: cf workers secrets delete ${PREVIOUS} --worker ${worker}`,
           ]
         : []),
       "Have each recipient run the recovery drill: portona-keys recover <file> --check",
@@ -293,11 +326,16 @@ main(
         {
           mode: modeFlag,
           singleRecipient: singleRecipientFlag,
+          currentId: Flag.String("current").pipe(
+            Flag.withDescription("The wrapping key id the Worker's Keys view shows as current"),
+            Flag.withSchema(Schema.NonEmptyString),
+          ),
           from: Argument.String("current.json").pipe(
             Argument.withDescription("The escrow of the Worker's current wrapping key"),
           ),
         },
-        ({ mode, singleRecipient, from }) => step(() => create(mode, singleRecipient, from)),
+        ({ mode, singleRecipient, currentId, from }) =>
+          step(() => create(mode, singleRecipient, { file: from, id: currentId })),
       ).pipe(
         Command.withDescription(
           "Escrow a new wrapping key and set it, keeping the current one, recovered with an identity on stdin, as the previous key",
