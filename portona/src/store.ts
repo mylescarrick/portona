@@ -1,14 +1,12 @@
-import { Clock, Context, Effect, Option, Schema } from "effect"
+import { Clock, Context, Effect, Schema } from "effect"
 import {
   decrypt,
   encrypt,
-  encryptWithDataKey,
-  MasterKeys,
+  rewrapDataKey,
   unwrapDataKey,
   wrapNewDataKey,
   Wrapping,
   type Encrypted,
-  type SecretRef,
   type WrappedKey,
 } from "./crypto"
 import { Refused } from "./refusal"
@@ -21,27 +19,24 @@ export type AuditEntry = {
     | "exchange"
     | "set"
     | "delete"
-    | "reencrypt"
     | "details"
     | "federation_set"
     | "federation_delete"
-    | "backfill"
+    | "rotate_data_key"
+    | "rewrap"
   // The environment's name.
   readonly bundle: string
   readonly names: ReadonlyArray<string>
   readonly outcome: string
   readonly thread_id?: string | undefined
   readonly jti?: string | undefined
-  // Exchanges only. The environment's configured ID, if it has one.
   readonly environment_id?: string | undefined
   readonly issuer?: string | undefined
   // The grants that allowed a granted exchange.
   readonly grant_ids?: ReadonlyArray<string> | undefined
 }
 
-export type SecretRow = SecretRef & Encrypted
-
-const now = Effect.map(Clock.currentTimeMillis, (ms) => new Date(ms).toISOString())
+export const now = Effect.map(Clock.currentTimeMillis, (ms) => new Date(ms).toISOString())
 
 // With onlyIfChanged, the row is written only if the statement before it in
 // the same batch changed a row.
@@ -116,87 +111,79 @@ export const deleteOldAudit = Effect.fnUntraced(function* () {
 })
 
 type BlobColumn = ArrayBuffer | number[]
-type StoredRow = Omit<SecretRow, "iv" | "ciphertext"> & { iv: BlobColumn; ciphertext: BlobColumn }
-const toSecretRow = <R extends StoredRow>(row: R) => ({
-  ...row,
-  iv: new Uint8Array(row.iv),
-  ciphertext: new Uint8Array(row.ciphertext),
+const bytes = (blob: BlobColumn) => new Uint8Array(blob)
+
+// A stored secret, still encrypted, with the wrapped data key that opens it.
+export type SecretRow = {
+  readonly environment_id: string
+  readonly name: string
+  readonly version: number
+  readonly data_key_version: number
+  readonly key: WrappedKey
+} & Encrypted
+
+type StoredRow = {
+  environment_id: string
+  name: string
+  version: number
+  data_key_version: number
+  iv: BlobColumn
+  ciphertext: BlobColumn
+  wrapping_key_id: string
+  key_iv: BlobColumn
+  wrapped: BlobColumn
+}
+const toSecretRow = (row: StoredRow): SecretRow => ({
+  environment_id: row.environment_id,
+  name: row.name,
+  version: row.version,
+  data_key_version: row.data_key_version,
+  iv: bytes(row.iv),
+  ciphertext: bytes(row.ciphertext),
+  key: { wrapping_key_id: row.wrapping_key_id, iv: bytes(row.key_iv), wrapped: bytes(row.wrapped) },
 })
 
-// A row's data-keyed copy, with the wrapped data key that decrypts it.
-export type DataKeyedCopy = {
-  readonly environment_id: string
-  readonly data_key_version: number
-  readonly iv: Uint8Array<ArrayBuffer>
-  readonly ciphertext: Uint8Array<ArrayBuffer>
-  readonly key: WrappedKey
-}
+const SECRET_COLUMNS = `s.environment_id, s.name, s.version, s.data_key_version, s.iv, s.ciphertext,
+  k.wrapping_key_id, k.iv as key_iv, k.wrapped`
 
-type CopyColumns = {
-  copy_version: number | null
-  copy_iv: BlobColumn | null
-  copy_ciphertext: BlobColumn | null
-  wrapping_key_id: string | null
-  key_iv: BlobColumn | null
-  wrapped: BlobColumn | null
-}
-
-// An environment's rows, still encrypted: those named, or all of them. At
-// most 64 names, within D1's limit on bound parameters.
-//
-// Given the environment's ID, each row also carries its data-keyed copy, but
-// only once the backfill has switched the environment's reads, while the
-// ledger holds the ID live under this name, and while the copy is of this
-// very row: the same version and the IV of the row it was written beside. A
-// copy left stale, by a release that writes `secrets` alone or by a restore,
-// is never returned. One query, so a row and its copy are read together.
-export const loadBundle = Effect.fnUntraced(function* (
+// An environment's secrets, still encrypted: those named, or all of them, and
+// only while the ledger holds its ID live under this name. At most 64 names,
+// within D1's limit on bound parameters.
+export const loadSecrets = Effect.fnUntraced(function* (
+  environmentId: string,
   bundle: string,
   names?: ReadonlyArray<string>,
-  environmentId?: string,
 ) {
   const db = yield* Db
   const only = names ? ` and s.name in (${names.map(() => "?").join(", ")})` : ""
-  const copies = environmentId
-    ? `, v.data_key_version as copy_version, v.iv as copy_iv, v.ciphertext as copy_ciphertext,
-         k.wrapping_key_id, k.iv as key_iv, k.wrapped
-       from secrets s
-       left join environments e on e.id = ? and e.name = s.bundle and e.retired_at is null
-         and e.data_key_reads_at is not null
-       left join secrets_v2 v on v.environment_id = e.id and v.name = s.name
-         and v.version = s.version and v.legacy_iv = s.iv
-       left join data_keys k on k.environment_id = v.environment_id
-         and k.version = v.data_key_version and k.state != 'retired'`
-    : " from secrets s"
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select s.bundle, s.name, s.version, s.key_id, s.iv, s.ciphertext${copies}
-         where s.bundle = ?${only} order by s.name`,
+        `select ${SECRET_COLUMNS} from secrets s
+         join environments e on e.id = s.environment_id and e.name = ? and e.retired_at is null
+         join data_keys k on k.environment_id = s.environment_id and k.version = s.data_key_version
+         where s.environment_id = ?${only} order by s.name`,
       )
-      .bind(...(environmentId ? [environmentId] : []), bundle, ...(names ?? []))
-      .all<StoredRow & Partial<CopyColumns>>(),
+      .bind(bundle, environmentId, ...(names ?? []))
+      .all<StoredRow>(),
   )
-  return results.map(
-    ({ copy_version, copy_iv, copy_ciphertext, wrapping_key_id, key_iv, wrapped, ...row }) => ({
-      ...toSecretRow(row),
-      copy:
-        environmentId && copy_version != null && wrapping_key_id && key_iv && wrapped
-          ? ({
-              environment_id: environmentId,
-              data_key_version: copy_version,
-              iv: new Uint8Array(copy_iv!),
-              ciphertext: new Uint8Array(copy_ciphertext!),
-              key: {
-                wrapping_key_id,
-                iv: new Uint8Array(key_iv),
-                wrapped: new Uint8Array(wrapped),
-              },
-            } satisfies DataKeyedCopy)
-          : undefined,
-    }),
-  )
+  return results.map(toSecretRow)
 })
+
+// Decrypts rows, unwrapping each data key once.
+export const decryptor = () => {
+  const keys = new Map<string, CryptoKey>()
+  return (row: SecretRow) =>
+    Effect.gen(function* () {
+      const cacheKey = `${row.environment_id}\0${row.data_key_version}`
+      let key = keys.get(cacheKey)
+      if (!key) {
+        key = yield* unwrapDataKey(row.environment_id, row.data_key_version, row.key)
+        keys.set(cacheKey, key)
+      }
+      return yield* decrypt(key, row, row)
+    })
+}
 
 // Inventory about a secret, never its value: who owns it, the date it
 // should be rotated by, and notes such as where it is issued.
@@ -210,33 +197,29 @@ export type SecretInfo = {
   readonly bundle: string
   readonly name: string
   readonly version: number
-  readonly key_id: string
+  readonly data_key_version: number
+  readonly wrapping_key_id: string
   readonly updated_at: string
   readonly updated_by: string
-  // Whether it has a current data-keyed copy, under the ID the ledger holds
-  // live for its environment.
-  readonly data_keyed: boolean
 } & SecretDetails
 
-// A `secrets` row (as `s`) has a current data-keyed copy.
-const HAS_COPY = `exists (select 1 from environments e
-    join secrets_v2 v on v.environment_id = e.id and v.name = s.name
-      and v.version = s.version and v.legacy_iv = s.iv
-    where e.name = s.bundle and e.retired_at is null)`
-
-// What the admin pages show about stored secrets: never their values.
+// What the admin pages show about stored secrets of live environments: never
+// their values.
 export const listSecrets = Effect.fnUntraced(function* () {
   const db = yield* Db
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select bundle, name, version, key_id, updated_at, updated_by, owner, expires_at, notes,
-                ${HAS_COPY} as data_keyed
-         from secrets s order by bundle, name`,
+        `select e.name as bundle, s.name, s.version, s.data_key_version, k.wrapping_key_id,
+                s.updated_at, s.updated_by, s.owner, s.expires_at, s.notes
+         from secrets s
+         join environments e on e.id = s.environment_id and e.retired_at is null
+         join data_keys k on k.environment_id = s.environment_id and k.version = s.data_key_version
+         order by e.name, s.name`,
       )
-      .all<Omit<SecretInfo, "data_keyed"> & { data_keyed: number }>(),
+      .all<SecretInfo>(),
   )
-  return results.map((row): SecretInfo => ({ ...row, data_keyed: row.data_keyed === 1 }))
+  return results
 })
 
 export type AuditRow = {
@@ -272,10 +255,11 @@ export const listAudit = Effect.fnUntraced(function* (before: number | undefined
   }))
 })
 
-// M3 phase 2: the environment's active data key, unwrapped, creating it if
-// it has none. The environment must be live in the ledger under this name,
-// so a data-keyed copy can never be written for an ID the ledger hasn't
-// pinned to the name.
+const LIVE = "exists (select 1 from environments where id = ? and name = ? and retired_at is null)"
+
+// The environment's active data key, unwrapped, creating its first one if it
+// has none. The environment must be live in the ledger under this name, so a
+// data key is never created for an ID the ledger hasn't pinned to the name.
 export const activeDataKey = Effect.fnUntraced(function* (environmentId: string, bundle: string) {
   const db = yield* Db
   const select = () =>
@@ -298,7 +282,7 @@ export const activeDataKey = Effect.fnUntraced(function* (environmentId: string,
           `insert or ignore into data_keys
              (environment_id, version, wrapping_key_id, iv, wrapped, state, created_at)
            select ?, 1, ?, ?, ?, 'active', ?
-           where exists (select 1 from environments where id = ? and name = ? and retired_at is null)`,
+           where ${LIVE} and not exists (select 1 from data_keys where environment_id = ?)`,
         )
         .bind(
           environmentId,
@@ -308,6 +292,7 @@ export const activeDataKey = Effect.fnUntraced(function* (environmentId: string,
           createdAt,
           environmentId,
           bundle,
+          environmentId,
         )
         .run(),
     )
@@ -318,8 +303,8 @@ export const activeDataKey = Effect.fnUntraced(function* (environmentId: string,
   }
   const key = yield* unwrapDataKey(environmentId, row.version, {
     wrapping_key_id: row.wrapping_key_id,
-    iv: new Uint8Array(row.iv),
-    wrapped: new Uint8Array(row.wrapped),
+    iv: bytes(row.iv),
+    wrapped: bytes(row.wrapped),
   }).pipe(Effect.orDie)
   return { version: row.version, key }
 })
@@ -329,109 +314,60 @@ export class WriteConflict extends Schema.TaggedError<WriteConflict>()("WriteCon
   name: Schema.String,
 }) {}
 
-// Encrypts and stores a value as the next version of its secret. The write
-// only applies if the version is still the one read, and its audit row is
-// written in the same transaction only if it applied; a lost race retries
-// with the new version.
-//
-// With a wrapping key bound and the environment's ID given, the same batch
-// also writes the value under the environment's data key to secrets_v2, only
-// if the legacy write applied. Reads still use `secrets`, which stays
-// complete, so any earlier release can be redeployed.
+// Encrypts and stores a value as the next version of its secret, under the
+// environment's active data key. The write applies only if the version is
+// still the one read and the environment is still live under this name, and
+// its audit row is written in the same transaction only if it applied; a lost
+// race retries with the new version.
 export const setSecret = Effect.fnUntraced(function* (input: {
   readonly bundle: string
+  readonly environment_id: string
   readonly name: string
   readonly value: string
   readonly actor: string
-  readonly environment_id?: string | undefined
 }) {
   const db = yield* Db
-  const wrapping = yield* Effect.serviceOption(Wrapping)
-  const dataKey =
-    input.environment_id && Option.isSome(wrapping)
-      ? yield* activeDataKey(input.environment_id, input.bundle).pipe(
-          Effect.provideService(Wrapping, wrapping.value),
-        )
-      : undefined
+  const dataKey = yield* activeDataKey(input.environment_id, input.bundle)
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = yield* Effect.promise(() =>
       db
-        .prepare("select version from secrets where bundle = ? and name = ?")
-        .bind(input.bundle, input.name)
+        .prepare("select version from secrets where environment_id = ? and name = ?")
+        .bind(input.environment_id, input.name)
         .first<{ version: number }>(),
     )
     const version = (current?.version ?? 0) + 1
     const encrypted = yield* encrypt(
-      { bundle: input.bundle, name: input.name, version },
+      dataKey.key,
+      { environment_id: input.environment_id, name: input.name, version },
       input.value,
     )
     const at = yield* now
-    const dataKeyed =
-      dataKey && input.environment_id
-        ? {
-            environment_id: input.environment_id,
-            ...(yield* encryptWithDataKey(
-              dataKey.key,
-              { environment_id: input.environment_id, name: input.name, version },
-              input.value,
-            )),
-          }
-        : undefined
-    // After the legacy write: applies only if it changed a row, and copies
-    // that row's details.
-    const writeDataKeyed = dataKeyed
-      ? [
-          db
-            .prepare(
-              `insert into secrets_v2 (environment_id, name, version, data_key_version, iv, ciphertext,
-                 legacy_iv, owner, expires_at, notes, updated_at, updated_by)
-               select ?, ?, ?, ?, ?, ?, ?, s.owner, s.expires_at, s.notes, ?, ?
-               from secrets s where s.bundle = ? and s.name = ? and changes() > 0
-               on conflict (environment_id, name) do update set
-                 version = excluded.version, data_key_version = excluded.data_key_version,
-                 iv = excluded.iv, ciphertext = excluded.ciphertext, legacy_iv = excluded.legacy_iv,
-                 owner = excluded.owner, expires_at = excluded.expires_at, notes = excluded.notes,
-                 updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-            )
-            .bind(
-              dataKeyed.environment_id,
-              input.name,
-              version,
-              dataKey!.version,
-              dataKeyed.iv,
-              dataKeyed.ciphertext,
-              encrypted.iv,
-              at,
-              input.actor,
-              input.bundle,
-              input.name,
-            ),
-        ]
-      : []
     const [write] = yield* Effect.promise(() =>
       db.batch([
         db
           .prepare(
-            `insert into secrets (bundle, name, version, key_id, iv, ciphertext, updated_at, updated_by)
-             values (?, ?, ?, ?, ?, ?, ?, ?)
-             on conflict (bundle, name) do update set
-               version = excluded.version, key_id = excluded.key_id, iv = excluded.iv,
-               ciphertext = excluded.ciphertext, updated_at = excluded.updated_at,
-               updated_by = excluded.updated_by
+            `insert into secrets (environment_id, name, version, data_key_version, iv, ciphertext,
+               updated_at, updated_by)
+             select ?, ?, ?, ?, ?, ?, ?, ? where ${LIVE}
+             on conflict (environment_id, name) do update set
+               version = excluded.version, data_key_version = excluded.data_key_version,
+               iv = excluded.iv, ciphertext = excluded.ciphertext,
+               updated_at = excluded.updated_at, updated_by = excluded.updated_by
              where secrets.version = ?`,
           )
           .bind(
-            input.bundle,
+            input.environment_id,
             input.name,
             version,
-            encrypted.key_id,
+            dataKey.version,
             encrypted.iv,
             encrypted.ciphertext,
             at,
             input.actor,
+            input.environment_id,
+            input.bundle,
             current?.version ?? null,
           ),
-        ...writeDataKeyed,
         auditStatement(
           db,
           at,
@@ -441,6 +377,7 @@ export const setSecret = Effect.fnUntraced(function* (input: {
             bundle: input.bundle,
             names: [input.name],
             outcome: "ok",
+            environment_id: input.environment_id,
           },
           { onlyIfChanged: true },
         ),
@@ -451,152 +388,20 @@ export const setSecret = Effect.fnUntraced(function* (input: {
   return yield* new WriteConflict({ bundle: input.bundle, name: input.name })
 })
 
-// M3 phase 3: copies one `secrets` row, read with its version and IV, to
-// secrets_v2 under the environment's data key. The copy applies only if the
-// row still has that version and IV, the same compare-and-swap as
-// re-encryption, so a write that lands in the meantime is never overwritten
-// with the value read before it. It replaces a stale copy. Returns whether it
-// applied; only a copy that applied is audited.
-export const copyToDataKey = Effect.fnUntraced(function* (input: {
-  readonly bundle: string
-  readonly name: string
-  readonly version: number
-  readonly iv: Uint8Array<ArrayBuffer>
-  readonly value: string
-  readonly environment_id: string
-  readonly actor: string
-}) {
-  const db = yield* Db
-  const dataKey = yield* activeDataKey(input.environment_id, input.bundle)
-  const encrypted = yield* encryptWithDataKey(
-    dataKey.key,
-    { environment_id: input.environment_id, name: input.name, version: input.version },
-    input.value,
-  )
-  const at = yield* now
-  const [write] = yield* Effect.promise(() =>
-    db.batch([
-      db
-        .prepare(
-          `insert into secrets_v2 (environment_id, name, version, data_key_version, iv, ciphertext,
-             legacy_iv, owner, expires_at, notes, updated_at, updated_by)
-           select ?, s.name, s.version, ?, ?, ?, s.iv, s.owner, s.expires_at, s.notes,
-             s.updated_at, s.updated_by
-           from secrets s where s.bundle = ? and s.name = ? and s.version = ? and s.iv = ?
-           on conflict (environment_id, name) do update set
-             version = excluded.version, data_key_version = excluded.data_key_version,
-             iv = excluded.iv, ciphertext = excluded.ciphertext, legacy_iv = excluded.legacy_iv,
-             owner = excluded.owner, expires_at = excluded.expires_at, notes = excluded.notes,
-             updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-        )
-        .bind(
-          input.environment_id,
-          dataKey.version,
-          encrypted.iv,
-          encrypted.ciphertext,
-          input.bundle,
-          input.name,
-          input.version,
-          input.iv,
-        ),
-      auditStatement(
-        db,
-        at,
-        {
-          actor: input.actor,
-          action: "backfill",
-          bundle: input.bundle,
-          names: [input.name],
-          outcome: "ok",
-        },
-        { onlyIfChanged: true },
-      ),
-    ]),
-  )
-  return write.meta.changes === 1
-})
-
-// Legacy rows with no current data-keyed copy: those of one environment, or
-// of every environment. Still encrypted.
-export const loadUncopied = Effect.fnUntraced(function* (bundle?: string) {
-  const db = yield* Db
-  const { results } = yield* Effect.promise(() =>
-    db
-      .prepare(
-        `select bundle, name, version, key_id, iv, ciphertext from secrets s
-         where not ${HAS_COPY}${bundle === undefined ? "" : " and s.bundle = ?"}
-         order by bundle, name`,
-      )
-      .bind(...(bundle === undefined ? [] : [bundle]))
-      .all<StoredRow>(),
-  )
-  return results.map((row): SecretRow => toSecretRow(row))
-})
-
-// Switches an environment's reads to its data-keyed copies, if the ledger
-// holds its ID live under this name and every one of its `secrets` rows has a
-// current copy, checked in the same statement. Returns whether it switched
-// now; an environment already switched stays so, and is audited once.
-export const switchDataKeyReads = Effect.fnUntraced(function* (input: {
-  readonly bundle: string
-  readonly environment_id: string
-  readonly actor: string
-}) {
-  const db = yield* Db
-  const at = yield* now
-  const [result] = yield* Effect.promise(() =>
-    db.batch([
-      db
-        .prepare(
-          `update environments set data_key_reads_at = ?
-           where id = ? and name = ? and retired_at is null and data_key_reads_at is null
-             and not exists (select 1 from secrets s where s.bundle = ? and not ${HAS_COPY})`,
-        )
-        .bind(at, input.environment_id, input.bundle, input.bundle),
-      auditStatement(
-        db,
-        at,
-        {
-          actor: input.actor,
-          action: "backfill",
-          bundle: input.bundle,
-          names: [],
-          outcome: "ok:reads_switched",
-        },
-        { onlyIfChanged: true },
-      ),
-    ]),
-  )
-  return result.meta.changes === 1
-})
-
-// The live environments whose reads come from data-keyed copies.
-export const listDataKeyReads = Effect.fnUntraced(function* () {
-  const db = yield* Db
-  const { results } = yield* Effect.promise(() =>
-    db
-      .prepare(
-        "select name from environments where retired_at is null and data_key_reads_at is not null",
-      )
-      .all<{ name: string }>(),
-  )
-  return results.map((row) => row.name)
-})
-
 // Returns whether there was a secret to delete; only a deletion is audited.
 export const deleteSecret = Effect.fnUntraced(function* (input: {
   readonly bundle: string
+  readonly environment_id: string
   readonly name: string
   readonly actor: string
-  readonly environment_id?: string | undefined
 }) {
   const db = yield* Db
   const at = yield* now
   const [result] = yield* Effect.promise(() =>
     db.batch([
       db
-        .prepare("delete from secrets where bundle = ? and name = ?")
-        .bind(input.bundle, input.name),
+        .prepare("delete from secrets where environment_id = ? and name = ?")
+        .bind(input.environment_id, input.name),
       auditStatement(
         db,
         at,
@@ -606,16 +411,10 @@ export const deleteSecret = Effect.fnUntraced(function* (input: {
           bundle: input.bundle,
           names: [input.name],
           outcome: "ok",
+          environment_id: input.environment_id,
         },
         { onlyIfChanged: true },
       ),
-      ...(input.environment_id
-        ? [
-            db
-              .prepare("delete from secrets_v2 where environment_id = ? and name = ?")
-              .bind(input.environment_id, input.name),
-          ]
-        : []),
     ]),
   )
   return { deleted: result.meta.changes === 1 }
@@ -626,9 +425,9 @@ export const deleteSecret = Effect.fnUntraced(function* (input: {
 export const setDetails = Effect.fnUntraced(function* (
   input: {
     readonly bundle: string
+    readonly environment_id: string
     readonly name: string
     readonly actor: string
-    readonly environment_id?: string | undefined
   } & SecretDetails,
 ) {
   const db = yield* Db
@@ -637,9 +436,9 @@ export const setDetails = Effect.fnUntraced(function* (
     db.batch([
       db
         .prepare(
-          "update secrets set owner = ?, expires_at = ?, notes = ? where bundle = ? and name = ?",
+          "update secrets set owner = ?, expires_at = ?, notes = ? where environment_id = ? and name = ?",
         )
-        .bind(input.owner, input.expires_at, input.notes, input.bundle, input.name),
+        .bind(input.owner, input.expires_at, input.notes, input.environment_id, input.name),
       auditStatement(
         db,
         at,
@@ -649,21 +448,241 @@ export const setDetails = Effect.fnUntraced(function* (
           bundle: input.bundle,
           names: [input.name],
           outcome: "ok",
+          environment_id: input.environment_id,
         },
         { onlyIfChanged: true },
       ),
-      ...(input.environment_id
-        ? [
-            db
-              .prepare(
-                "update secrets_v2 set owner = ?, expires_at = ?, notes = ? where environment_id = ? and name = ?",
-              )
-              .bind(input.owner, input.expires_at, input.notes, input.environment_id, input.name),
-          ]
-        : []),
     ]),
   )
   return { updated: result.meta.changes === 1 }
+})
+
+// Data-key rotation: gives the environment a new active data key, re-encrypts
+// each of its secrets under it, and deletes older keys once no secret needs
+// them. Each secret is replaced only if it still holds exactly what was read
+// (version, data key and IV), so a write that lands meanwhile is never
+// overwritten with the value read before it; such a secret is already under
+// the new key. Resumable: run it again and it finishes what's left.
+export const rotateDataKey = Effect.fnUntraced(function* (input: {
+  readonly bundle: string
+  readonly environment_id: string
+  readonly actor: string
+}) {
+  const db = yield* Db
+  const current = yield* activeDataKey(input.environment_id, input.bundle)
+  const pending = yield* Effect.promise(() =>
+    db
+      .prepare("select 1 from secrets where environment_id = ? and data_key_version != ? limit 1")
+      .bind(input.environment_id, current.version)
+      .first(),
+  )
+  // A new key, unless a previous run's key still has secrets to move onto it.
+  let target = current
+  if (!pending) {
+    const version = current.version + 1
+    const wrapped = yield* wrapNewDataKey(input.environment_id, version)
+    const at = yield* now
+    yield* Effect.promise(() =>
+      db.batch([
+        db
+          .prepare(
+            "update data_keys set state = 'decrypt_only' where environment_id = ? and version = ? and state = 'active'",
+          )
+          .bind(input.environment_id, current.version),
+        db
+          .prepare(
+            `insert into data_keys (environment_id, version, wrapping_key_id, iv, wrapped, state, created_at)
+             select ?, ?, ?, ?, ?, 'active', ? where changes() > 0`,
+          )
+          .bind(
+            input.environment_id,
+            version,
+            wrapped.wrapping_key_id,
+            wrapped.iv,
+            wrapped.wrapped,
+            at,
+          ),
+      ]),
+    )
+    target = yield* activeDataKey(input.environment_id, input.bundle)
+  }
+  const read = decryptor()
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select ${SECRET_COLUMNS} from secrets s
+         join data_keys k on k.environment_id = s.environment_id and k.version = s.data_key_version
+         where s.environment_id = ? and s.data_key_version != ?`,
+      )
+      .bind(input.environment_id, target.version)
+      .all<StoredRow>(),
+  )
+  let rotated = 0
+  for (const row of results.map(toSecretRow)) {
+    const value = yield* read(row).pipe(Effect.orDie)
+    const encrypted = yield* encrypt(target.key, row, value).pipe(Effect.orDie)
+    const at = yield* now
+    const [write] = yield* Effect.promise(() =>
+      db.batch([
+        db
+          .prepare(
+            `update secrets set data_key_version = ?, iv = ?, ciphertext = ?
+             where environment_id = ? and name = ? and version = ? and data_key_version = ? and iv = ?`,
+          )
+          .bind(
+            target.version,
+            encrypted.iv,
+            encrypted.ciphertext,
+            row.environment_id,
+            row.name,
+            row.version,
+            row.data_key_version,
+            row.iv,
+          ),
+        auditStatement(
+          db,
+          at,
+          {
+            actor: input.actor,
+            action: "rotate_data_key",
+            bundle: input.bundle,
+            names: [row.name],
+            outcome: `ok:v${target.version}`,
+            environment_id: input.environment_id,
+          },
+          { onlyIfChanged: true },
+        ),
+      ]),
+    )
+    rotated += write.meta.changes
+  }
+  // Older keys no secret needs any more.
+  yield* Effect.promise(() =>
+    db
+      .prepare(
+        `delete from data_keys where environment_id = ? and state = 'decrypt_only'
+         and not exists (select 1 from secrets s where s.environment_id = data_keys.environment_id
+           and s.data_key_version = data_keys.version)`,
+      )
+      .bind(input.environment_id)
+      .run(),
+  )
+  const left = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select count(*) as n from secrets where environment_id = ? and data_key_version != ?",
+      )
+      .bind(input.environment_id, target.version)
+      .first<{ n: number }>(),
+  )
+  return { version: target.version, rotated, remaining: left?.n ?? 0 }
+})
+
+// Wrapping-key rotation: re-wraps every data key wrapped by the previous
+// wrapping key with the current one. Values don't change. Each row is
+// replaced only if it still holds the wrap that was read. Once `remaining` is
+// 0, PORTONA_WRAPPING_KEY_PREVIOUS can be removed.
+export const rewrapDataKeys = Effect.fnUntraced(function* (actor: string) {
+  const db = yield* Db
+  const { current, previous } = yield* Wrapping
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select environment_id, version, wrapping_key_id, iv, wrapped from data_keys where wrapping_key_id != ?",
+      )
+      .bind(current.id)
+      .all<{
+        environment_id: string
+        version: number
+        wrapping_key_id: string
+        iv: BlobColumn
+        wrapped: BlobColumn
+      }>(),
+  )
+  let rewrapped = 0
+  for (const row of results) {
+    if (!previous || row.wrapping_key_id !== previous.id) continue
+    const old = {
+      wrapping_key_id: row.wrapping_key_id,
+      iv: bytes(row.iv),
+      wrapped: bytes(row.wrapped),
+    }
+    const fresh = yield* rewrapDataKey(
+      previous,
+      current,
+      row.environment_id,
+      row.version,
+      old,
+    ).pipe(Effect.orDie)
+    const at = yield* now
+    const [write] = yield* Effect.promise(() =>
+      db.batch([
+        db
+          .prepare(
+            `update data_keys set wrapping_key_id = ?, iv = ?, wrapped = ?
+             where environment_id = ? and version = ? and wrapping_key_id = ? and iv = ?`,
+          )
+          .bind(
+            fresh.wrapping_key_id,
+            fresh.iv,
+            fresh.wrapped,
+            row.environment_id,
+            row.version,
+            old.wrapping_key_id,
+            old.iv,
+          ),
+        auditStatement(
+          db,
+          at,
+          {
+            actor,
+            action: "rewrap",
+            bundle: "*",
+            names: [],
+            outcome: `ok:${previous.id}->${current.id}`,
+            environment_id: row.environment_id,
+          },
+          { onlyIfChanged: true },
+        ),
+      ]),
+    )
+    rewrapped += write.meta.changes
+  }
+  const left = yield* Effect.promise(() =>
+    db
+      .prepare("select count(*) as n from data_keys where wrapping_key_id != ?")
+      .bind(current.id)
+      .first<{ n: number }>(),
+  )
+  return { rewrapped, remaining: left?.n ?? 0 }
+})
+
+// Each live environment's active data key version, by name.
+export const listActiveDataKeys = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select e.name, k.version from data_keys k
+         join environments e on e.id = k.environment_id and e.retired_at is null
+         where k.state = 'active'`,
+      )
+      .all<{ name: string; version: number }>(),
+  )
+  return new Map(results.map((row) => [row.name, row.version]))
+})
+
+// The wrapping key ids data keys are wrapped with, and how many each wraps.
+export const listWrappingKeyIds = Effect.fnUntraced(function* () {
+  const db = yield* Db
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        "select wrapping_key_id as id, count(*) as data_keys from data_keys group by wrapping_key_id order by id",
+      )
+      .all<{ id: string; data_keys: number }>(),
+  )
+  return results
 })
 
 export type Federation = {
@@ -684,8 +703,10 @@ export const listFederations = Effect.fnUntraced(function* () {
   const { results } = yield* Effect.promise(() =>
     db
       .prepare(
-        `select bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by
-         from federations order by bundle, name`,
+        `select e.name as bundle, f.name, f.provider, f.issuer, f.subject, f.reference, f.owner,
+                f.verified_at, f.updated_at, f.updated_by
+         from federations f join environments e on e.id = f.environment_id and e.retired_at is null
+         order by e.name, f.name`,
       )
       .all<Federation>(),
   )
@@ -697,6 +718,7 @@ export const listFederations = Effect.fnUntraced(function* () {
 // stamp, since the record may no longer match the provider.
 export const setFederation = Effect.fnUntraced(function* (
   input: Omit<Federation, "verified_at" | "updated_at" | "updated_by"> & {
+    readonly environment_id: string
     readonly verified: boolean
     readonly actor: string
   },
@@ -708,11 +730,11 @@ export const setFederation = Effect.fnUntraced(function* (
       db
         .prepare(
           `insert or replace into federations
-             (bundle, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (environment_id, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
+           select ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where ${LIVE}`,
         )
         .bind(
-          input.bundle,
+          input.environment_id,
           input.name,
           input.provider,
           input.issuer,
@@ -722,20 +744,29 @@ export const setFederation = Effect.fnUntraced(function* (
           input.verified ? at : null,
           at,
           input.actor,
+          input.environment_id,
+          input.bundle,
         ),
-      auditStatement(db, at, {
-        actor: input.actor,
-        action: "federation_set",
-        bundle: input.bundle,
-        names: [input.name],
-        outcome: "ok",
-      }),
+      auditStatement(
+        db,
+        at,
+        {
+          actor: input.actor,
+          action: "federation_set",
+          bundle: input.bundle,
+          names: [input.name],
+          outcome: "ok",
+          environment_id: input.environment_id,
+        },
+        { onlyIfChanged: true },
+      ),
     ]),
   )
 })
 
 export const deleteFederation = Effect.fnUntraced(function* (input: {
   readonly bundle: string
+  readonly environment_id: string
   readonly name: string
   readonly actor: string
 }) {
@@ -744,8 +775,8 @@ export const deleteFederation = Effect.fnUntraced(function* (input: {
   const [result] = yield* Effect.promise(() =>
     db.batch([
       db
-        .prepare("delete from federations where bundle = ? and name = ?")
-        .bind(input.bundle, input.name),
+        .prepare("delete from federations where environment_id = ? and name = ?")
+        .bind(input.environment_id, input.name),
       auditStatement(
         db,
         at,
@@ -755,72 +786,11 @@ export const deleteFederation = Effect.fnUntraced(function* (input: {
           bundle: input.bundle,
           names: [input.name],
           outcome: "ok",
+          environment_id: input.environment_id,
         },
         { onlyIfChanged: true },
       ),
     ]),
   )
   return { deleted: result.meta.changes === 1 }
-})
-
-// Re-encrypts every row that is not under the current master key, keeping
-// its version, so the previous key can be retired. Each row is replaced only
-// if it still holds exactly what was read: the IV is fresh on every write, so
-// it tells a row apart from one deleted and recreated with the same version
-// and key. A row changed in the meantime is left alone. `remaining` counts
-// rows still on another key afterwards, such as one a Worker on the old key
-// wrote during the pass; run it again once old Workers have drained.
-export const reencryptSecrets = Effect.fnUntraced(function* (actor: string) {
-  const db = yield* Db
-  const { current } = yield* MasterKeys
-  const { results } = yield* Effect.promise(() =>
-    db
-      .prepare(
-        "select bundle, name, version, key_id, iv, ciphertext from secrets where key_id != ?",
-      )
-      .bind(current.id)
-      .all<StoredRow>(),
-  )
-  let reencrypted = 0
-  for (const row of results.map(toSecretRow)) {
-    const encrypted = yield* encrypt(row, yield* decrypt(row, row))
-    const at = yield* now
-    const [write] = yield* Effect.promise(() =>
-      db.batch([
-        db
-          .prepare(
-            `update secrets set key_id = ?, iv = ?, ciphertext = ?
-             where bundle = ? and name = ? and version = ? and key_id = ? and iv = ?`,
-          )
-          .bind(
-            encrypted.key_id,
-            encrypted.iv,
-            encrypted.ciphertext,
-            row.bundle,
-            row.name,
-            row.version,
-            row.key_id,
-            row.iv,
-          ),
-        auditStatement(
-          db,
-          at,
-          { actor, action: "reencrypt", bundle: row.bundle, names: [row.name], outcome: "ok" },
-          { onlyIfChanged: true },
-        ),
-        // The data-keyed copy stays current: it follows its legacy row's IV.
-        db
-          .prepare("update secrets_v2 set legacy_iv = ? where name = ? and legacy_iv = ?")
-          .bind(encrypted.iv, row.name, row.iv),
-      ]),
-    )
-    reencrypted += write.meta.changes
-  }
-  const left = yield* Effect.promise(() =>
-    db
-      .prepare("select count(*) as n from secrets where key_id != ?")
-      .bind(current.id)
-      .first<{ n: number }>(),
-  )
-  return { reencrypted, remaining: left?.n ?? 0 }
 })

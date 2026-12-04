@@ -1,33 +1,42 @@
 #!/usr/bin/env bun
-// Creates and recovers a deployment's wrapping key. Run from the root of a
-// clean checkout of the deployment repository.
+// Creates, rotates and recovers a deployment's wrapping key. Run init and
+// rotate from the root of a clean checkout of the deployment repository.
 //
 //   portona-keys init --mode staging [--single-recipient]
-//   op read "op://<vault>/<item>/private key" | portona-keys recover keys/<file>.json --check
+//   op read "op://<vault>/<item>/identity" | portona-keys rotate --mode staging keys/<current>.json
+//   op read "op://<vault>/<item>/identity" | portona-keys recover keys/<file>.json --check
 //
 // init needs only a cf login that can write Workers, and push access to the
 // deployment repository: no password manager. In order, it:
 // 1. refuses unless the checkout is clean and at origin/main, so the
 //    recipients and config it reads are the reviewed ones;
 // 2. reads the recipients from portona-recipients.pub on origin/main: the
-//    team's RSA SSH public keys, whose private keys stay in its password
-//    manager. Two or more, unless --single-recipient;
+//    team's age post-quantum recipients (age1pq1…), whose identities stay in
+//    its password manager. Two or more, unless --single-recipient;
 // 3. finds the mode's Worker and account in cloudflare.config.ts, and refuses
 //    if the Worker already has PORTONA_WRAPPING_KEY;
 // 4. generates 32 random bytes, encrypts them to every recipient, writes
 //    keys/<worker>-wrapping-<key id>.json, commits only that file and pushes
 //    it to origin/main. A rejected push (someone else pushed, perhaps another
 //    init) stops it;
-// 5. checks origin/main holds the same escrow, and that the Worker still has
-//    no wrapping key;
+// 5. checks origin/main holds the same escrow, and that the Worker's secrets
+//    haven't changed;
 // 6. sets PORTONA_WRAPPING_KEY with `cf workers secrets bulk-edit`, which
 //    deploys a new version.
 // It prints only the key id. The key reaches cf on stdin, never on a command
 // line, and cf's output is never relayed.
 //
-// recover reads one recipient's unencrypted RSA private key on stdin. With
-// --check it prints only the key id, as a recovery drill; without, it writes
-// the key to stdout, which must not be a terminal.
+// rotate does the same, but starts from a Worker that has a wrapping key and
+// no PORTONA_WRAPPING_KEY_PREVIOUS. It first recovers the current key from
+// its escrow, with a recipient's identity read on stdin, then sets the new
+// key as PORTONA_WRAPPING_KEY and the current one as
+// PORTONA_WRAPPING_KEY_PREVIOUS in one edit. Re-wrap in the admin Keys view
+// then moves every data key to the new key, after which the previous key is
+// deleted.
+//
+// recover reads one recipient's age identity on stdin. With --check it prints
+// only the key id, as a recovery drill; without, it writes the key to stdout,
+// which must not be a terminal.
 import { resolveAndParseConfig } from "@cloudflare/config"
 import { Effect, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -36,19 +45,12 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { importMasterKey } from "../src/crypto"
-import {
-  ESCROW_FORMAT,
-  escrowTo,
-  isEscrow,
-  labelOf,
-  parseRecipients,
-  recoverWith,
-  type Escrow,
-} from "../src/escrow"
+import { keyIdOf } from "../src/crypto"
+import { ESCROW_FORMAT, escrowTo, isEscrow, parseRecipients, recoverWith } from "../src/escrow"
 import { Fail, main } from "./cli"
 
 const BINDING = "PORTONA_WRAPPING_KEY"
+const PREVIOUS = "PORTONA_WRAPPING_KEY_PREVIOUS"
 const RECIPIENTS = "portona-recipients.pub"
 const BRANCH = "main"
 
@@ -65,28 +67,40 @@ const step = (run: () => Promise<void>) =>
     catch: (error) => (error instanceof Fail ? error : new Fail({ message: String(error) })),
   })
 
+const b64 = (raw: Uint8Array) => btoa(String.fromCharCode(...raw))
+const idOf = (key: string) => keyIdOf(Uint8Array.from(atob(key), (c) => c.charCodeAt(0)))
+
+// Opens an escrow file with the identity on stdin, and checks the key is the
+// one it names.
+const open = async (file: string) => {
+  const escrow: unknown = await Bun.file(file)
+    .json()
+    .catch(() => undefined)
+  if (!isEscrow(escrow)) fail(`${file} is not a Portona escrow file (${ESCROW_FORMAT})`)
+  const e = escrow as Parameters<typeof recoverWith>[0]
+  const { key, fingerprint } = await recoverWith(e, await Bun.stdin.text()).catch(failWith(""))
+  const id = await idOf(key).catch(() => fail(`${file} holds no 32-byte key`))
+  if (id !== e.key_id) fail(`${file} decrypted to key ${id}, not ${e.key_id}`)
+  return { escrow: e, key, id, fingerprint }
+}
+
 const recover = async (file: string, check: boolean) => {
   if (!check && process.stdout.isTTY) {
     fail("the key would be printed to a terminal: pipe it, or use --check")
   }
-  const escrow: unknown = await Bun.file(file).json()
-  if (!isEscrow(escrow)) fail(`${file} is not a Portona escrow file`)
-  const { raw, fingerprint } = await recoverWith(escrow as Escrow, await Bun.stdin.text()).catch(
-    failWith(""),
-  )
-  const key = btoa(String.fromCharCode(...raw))
-  const { id } = await Effect.runPromise(importMasterKey(key))
-  const { key_id, binding, worker } = escrow as Escrow
-  if (id !== key_id) fail(`${file} decrypted to key ${id}, not ${key_id}`)
+  const { escrow, key, id, fingerprint } = await open(file)
   if (check) {
     await Bun.write(
       Bun.stdout,
-      `ok ${id}: ${fingerprint} recovers ${binding} of ${worker}. Check the Worker's Keys view shows ${id}.\n`,
+      `ok ${id}: ${fingerprint} recovers ${escrow.binding} of ${escrow.worker}. Check the Worker's Keys view shows ${id}.\n`,
     )
   } else await Bun.write(Bun.stdout, key)
 }
 
-const init = async (mode: string, singleRecipient: boolean) => {
+// Creates a wrapping key, escrows it and sets it on the mode's Worker. With
+// `from`, the escrow of the Worker's current key, it rotates: the current key
+// becomes PORTONA_WRAPPING_KEY_PREVIOUS.
+const create = async (mode: string, singleRecipient: boolean, from?: string) => {
   const root = process.cwd()
   const git = (args: Array<string>) => {
     const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" })
@@ -102,13 +116,13 @@ const init = async (mode: string, singleRecipient: boolean) => {
     return result.stdout
   }
 
-  // 1. A clean checkout of origin/main: init trusts nothing local.
+  // 1. A clean checkout of origin/main: nothing local is trusted.
   const top = gitOrFail(["rev-parse", "--show-toplevel"], "run it from the deployment repository")
   if (realpathSync(top.trim()) !== realpathSync(root)) {
     fail("run it from the root of the deployment repository")
   }
   if (gitOrFail(["status", "--porcelain"], "couldn't read git status").trim() !== "") {
-    fail("the checkout has local changes: init reads only what's reviewed on origin/main")
+    fail("the checkout has local changes: only what's reviewed on origin/main is read")
   }
   gitOrFail(["fetch", "--quiet", "origin", BRANCH], `couldn't fetch origin/${BRANCH}`)
   const head = gitOrFail(["rev-parse", "HEAD"], "couldn't read HEAD").trim()
@@ -120,17 +134,17 @@ const init = async (mode: string, singleRecipient: boolean) => {
   const listed = git(["show", `origin/${BRANCH}:${RECIPIENTS}`])
   if (listed.code !== 0) {
     fail(
-      `${RECIPIENTS} isn't on origin/${BRANCH}: add the team's RSA SSH public keys, one per line`,
+      `${RECIPIENTS} isn't on origin/${BRANCH}: add the team's age post-quantum recipients, one per line`,
     )
   }
   const recipients = await parseRecipients(listed.stdout).catch(failWith(`${RECIPIENTS}: `))
   if (recipients.length < 2 && !singleRecipient) {
     fail(
-      `${RECIPIENTS} has one recipient, so one lost key loses this one: add a second, or pass --single-recipient`,
+      `${RECIPIENTS} has one recipient, so one lost identity loses this key: add a second, or pass --single-recipient`,
     )
   }
 
-  // 3. The Worker, which must not have a wrapping key yet.
+  // 3. The Worker, and for a rotation its current key.
   const { default: input } = (await import(
     pathToFileURL(join(root, "cloudflare.config.ts")).href
   )) as { default: unknown }
@@ -138,6 +152,10 @@ const init = async (mode: string, singleRecipient: boolean) => {
   if (!parsed.success) fail(`invalid cloudflare.config.ts\n${parsed.error.message}`)
   const worker = parsed.data!.worker?.name ?? fail("cloudflare.config.ts defines no worker")
   const account = parsed.data!.accountId ?? fail("cloudflare.config.ts sets no accountId")
+  const current = from ? await open(from) : undefined
+  if (current && (current.escrow.worker !== worker || current.escrow.account !== account)) {
+    fail(`${from} escrows ${current.escrow.worker}'s key, not ${worker}'s`)
+  }
 
   // cf from the deployment's own install, run from the home directory: it
   // evaluates the nearest cloudflare.config.ts even for account commands.
@@ -156,8 +174,10 @@ const init = async (mode: string, singleRecipient: boolean) => {
     const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
     return { stdout, code }
   }
-  // Fails closed: anything but a readable list of names stops init.
-  const hasWrappingKey = async () => {
+  // The Worker must be where this command starts from: no key for init; a
+  // key and no unfinished rotation for rotate. Fails closed: anything but a
+  // readable list of names stops it.
+  const checkWorker = async (when: string) => {
     const list = await cf(["workers", "secrets", "list", "--worker", worker, "--quiet"])
     if (list.code !== 0) fail(`couldn't list ${worker}'s secrets (cf exited ${list.code})`)
     const json = list.stdout.slice(list.stdout.indexOf("["), list.stdout.lastIndexOf("]") + 1)
@@ -167,22 +187,27 @@ const init = async (mode: string, singleRecipient: boolean) => {
     } catch {
       fail(`couldn't read ${worker}'s secrets from cf's output`)
     }
-    return names.includes(BINDING)
+    if (!current && names.includes(BINDING)) {
+      fail(`${worker} ${when} has ${BINDING}; replacing it would strand every key it wraps`)
+    }
+    if (current && !names.includes(BINDING)) fail(`${worker} ${when} has no ${BINDING} to rotate`)
+    if (current && names.includes(PREVIOUS)) {
+      fail(
+        `${worker} ${when} has ${PREVIOUS}: finish that rotation (Re-wrap, then delete ${PREVIOUS}) first`,
+      )
+    }
   }
-  if (await hasWrappingKey()) {
-    fail(`${worker} already has ${BINDING}; replacing it would strand every key it wraps`)
-  }
+  await checkWorker("already")
 
   // 4. The key, escrowed, committed and pushed.
-  const raw = crypto.getRandomValues(new Uint8Array(32))
-  const key = btoa(String.fromCharCode(...raw))
-  const { id } = await Effect.runPromise(importMasterKey(key))
-  const meta = { format: ESCROW_FORMAT, account, worker, binding: BINDING, key_id: id } as const
-  const escrow: Escrow = {
-    ...meta,
-    created_at: new Date().toISOString(),
-    recipients: await escrowTo(recipients, raw, labelOf(meta)),
-  }
+  const key = b64(crypto.getRandomValues(new Uint8Array(32)))
+  const id = await idOf(key)
+  const escrow = await escrowTo(
+    recipients,
+    { format: ESCROW_FORMAT, account, worker, binding: BINDING, key_id: id },
+    key,
+    new Date().toISOString(),
+  )
   const path = `keys/${worker}-wrapping-${id}.json`
   const text = `${JSON.stringify(escrow, null, 2)}\n`
   await mkdir(join(root, "keys"), { recursive: true })
@@ -201,58 +226,83 @@ const init = async (mode: string, singleRecipient: boolean) => {
     `couldn't push ${path} to origin/${BRANCH}; ${unused}`,
   )
 
-  // 5. Pushed means origin holds these exact bytes; and no one set a key since.
+  // 5. Pushed means origin holds these exact bytes; and no one changed the
+  // Worker's keys since.
   gitOrFail(["fetch", "--quiet", "origin", BRANCH], `couldn't fetch origin/${BRANCH}; ${unused}`)
   const pushed = git(["show", `origin/${BRANCH}:${path}`])
   if (pushed.code !== 0 || pushed.stdout !== text) {
     fail(`origin/${BRANCH} doesn't hold ${path} as written; ${unused}`)
   }
-  if (await hasWrappingKey()) {
-    fail(`${worker} got a ${BINDING} while this ran; leave it, and its escrow. ${unused}`)
-  }
+  await checkWorker(`now (it changed while this ran; ${unused})`)
 
   // 6. Only now does the Worker get it. cf's output isn't relayed: it could
   // echo what it was given.
+  const secrets = {
+    [BINDING]: { type: "secret_text", text: key },
+    ...(current ? { [PREVIOUS]: { type: "secret_text", text: current.key } } : {}),
+  }
   const set = await cf(
     ["workers", "secrets", "bulk-edit", "--worker", worker, "--secrets", "@/dev/stdin"],
-    JSON.stringify({ [BINDING]: { type: "secret_text", text: key } }),
+    JSON.stringify(secrets),
   )
   if (set.code !== 0) {
     fail(
       [
-        `cf exited ${set.code} setting ${BINDING} on ${worker}, which may still have it.`,
-        `Keep ${path}: it's pushed, and if the Worker has a ${BINDING}, it's key ${id}.`,
-        `Check with: cf workers secrets list --worker ${worker}`,
+        `cf exited ${set.code} setting ${Object.keys(secrets).join(" and ")} on ${worker}, which may still have changed.`,
+        `Keep ${path}: it's pushed, and if the Worker's ${BINDING} is key ${id}, it's the only copy.`,
+        `Check the Worker's Keys view, or: cf workers secrets list --worker ${worker}`,
       ].join("\n"),
     )
   }
   console.log(
     [
-      `${BINDING} ${id} set on ${worker}.`,
+      current
+        ? `${BINDING} ${id} set on ${worker}, with ${current.id} as ${PREVIOUS}.`
+        : `${BINDING} ${id} set on ${worker}.`,
       `Escrowed to ${recipients.length} ${recipients.length === 1 ? "recipient" : "recipients"} in ${path}, pushed to origin/${BRANCH}.`,
+      ...(current
+        ? [
+            `Next: Re-wrap in ${worker}'s Keys view, then: cf workers secrets delete ${PREVIOUS} --worker ${worker}`,
+          ]
+        : []),
       "Have each recipient run the recovery drill: portona-keys recover <file> --check",
     ].join("\n"),
   )
 }
 
+const modeFlag = Flag.String("mode").pipe(
+  Flag.withDescription("The cloudflare.config.ts mode whose Worker gets the key"),
+  Flag.withSchema(Schema.NonEmptyString),
+)
+const singleRecipientFlag = Flag.Boolean("single-recipient").pipe(
+  Flag.withDescription("Allow a portona-recipients.pub with one recipient"),
+  Flag.withDefault(false),
+)
+
 main(
   Command.make("portona-keys").pipe(
-    Command.withDescription("Create and recover a deployment's wrapping key"),
+    Command.withDescription("Create, rotate and recover a deployment's wrapping key"),
     Command.withSubcommands([
       Command.make(
         "init",
+        { mode: modeFlag, singleRecipient: singleRecipientFlag },
+        ({ mode, singleRecipient }) => step(() => create(mode, singleRecipient)),
+      ).pipe(Command.withDescription("Escrow a new wrapping key, then set it on the Worker")),
+      Command.make(
+        "rotate",
         {
-          mode: Flag.String("mode").pipe(
-            Flag.withDescription("The cloudflare.config.ts mode whose Worker gets the key"),
-            Flag.withSchema(Schema.NonEmptyString),
-          ),
-          singleRecipient: Flag.Boolean("single-recipient").pipe(
-            Flag.withDescription("Allow a portona-recipients.pub with one recipient"),
-            Flag.withDefault(false),
+          mode: modeFlag,
+          singleRecipient: singleRecipientFlag,
+          from: Argument.String("current.json").pipe(
+            Argument.withDescription("The escrow of the Worker's current wrapping key"),
           ),
         },
-        ({ mode, singleRecipient }) => step(() => init(mode, singleRecipient)),
-      ).pipe(Command.withDescription("Escrow a new wrapping key, then set it on the Worker")),
+        ({ mode, singleRecipient, from }) => step(() => create(mode, singleRecipient, from)),
+      ).pipe(
+        Command.withDescription(
+          "Escrow a new wrapping key and set it, keeping the current one, recovered with an identity on stdin, as the previous key",
+        ),
+      ),
       Command.make(
         "recover",
         {
@@ -265,7 +315,7 @@ main(
         ({ file, check }) => step(() => recover(file, check)),
       ).pipe(
         Command.withDescription(
-          "Open an escrow with a recipient's private key, read on stdin; the key goes to stdout",
+          "Open an escrow with a recipient's age identity, read on stdin; the key goes to stdout",
         ),
       ),
     ]),

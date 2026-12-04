@@ -10,8 +10,7 @@
 // passing the exit code through. Portona refuses the whole exchange if any
 // name is not granted or has no secret. Anything else in the response is
 // dropped, so the broker cannot set PATH or anything else the caller didn't
-// ask for. --bundle is the older name for --environment. It never
-// prints secret values or what Portona sends back, and never writes them to
+// ask for. It never prints secret values or what Portona sends back, and never writes them to
 // disk. This file has no dependencies beyond Bun, so it can be copied into
 // another repository.
 //
@@ -92,7 +91,7 @@ const exchangeUrl = (url: string) => {
 export const fetchBundle = async (options: {
   readonly url: string
   readonly audience: string
-  readonly bundle: string
+  readonly environment: string
   readonly names?: ReadonlyArray<string>
   readonly mintToken?: MintToken
 }): Promise<Record<string, string>> => {
@@ -103,15 +102,13 @@ export const fetchBundle = async (options: {
     method: "POST",
     redirect: "error",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    // Sent as `bundle`, which every Portona version accepts; one older than
-    // 0.4 ignores `names` and returns the whole environment.
-    body: JSON.stringify({ bundle: options.bundle, names: options.names }),
+    body: JSON.stringify({ environment: options.environment, names: options.names }),
   }).catch(() => {
     throw new BrokerError(`could not reach Portona at ${url.origin}`)
   })
   // Only the status is reported: the body is Portona's, not ours to print.
   if (!response.ok) {
-    throw new BrokerError(`Portona refused ${options.bundle}: HTTP ${response.status}`)
+    throw new BrokerError(`Portona refused ${options.environment}: HTTP ${response.status}`)
   }
   const body = (await response.json().catch(() => ({}))) as { secrets?: unknown }
   const { secrets } = body
@@ -125,13 +122,13 @@ export const fetchBundle = async (options: {
   return secrets as Record<string, string>
 }
 
-// Fetches the bundle, then runs the command with the secrets named in
+// Fetches the environment's secrets, then runs the command with the secrets named in
 // `names` and returns the command's exit code. Signals are forwarded to the
 // command.
 export const run = async (options: {
   readonly url: string
   readonly audience: string
-  readonly bundle: string
+  readonly environment: string
   readonly names: ReadonlyArray<string>
   readonly command: ReadonlyArray<string>
   readonly mintToken?: MintToken
@@ -143,7 +140,7 @@ export const run = async (options: {
   const secrets = await fetchBundle({ ...options, names: [...new Set(options.names)] })
   const missing = options.names.filter((name) => !Object.hasOwn(secrets, name) || !secrets[name])
   if (missing.length > 0) {
-    throw new BrokerError(`${options.bundle} has no value for ${missing.join(", ")}`)
+    throw new BrokerError(`${options.environment} has no value for ${missing.join(", ")}`)
   }
   const selected = Object.fromEntries(options.names.map((name) => [name, secrets[name]]))
   const child = Bun.spawn([...options.command], {
@@ -160,7 +157,6 @@ if (import.meta.main) {
   const { values, positionals } = parseArgs({
     options: {
       environment: { type: "string" },
-      bundle: { type: "string" },
       env: { type: "string", multiple: true },
     },
     allowPositionals: true,
@@ -168,16 +164,15 @@ if (import.meta.main) {
   const url = process.env.BROKER_URL
   const audience = process.env.BROKER_AUDIENCE
   const names = (values.env ?? []).flatMap((value) => value.split(",")).filter(Boolean)
-  const bundle = values.environment ?? values.bundle
-  const both = values.environment !== undefined && values.bundle !== undefined
-  if (!bundle || both || names.length === 0 || positionals.length === 0 || !url || !audience) {
+  const environment = values.environment
+  if (!environment || names.length === 0 || positionals.length === 0 || !url || !audience) {
     console.error(
       "usage: BROKER_URL=… BROKER_AUDIENCE=… broker-run --environment <app/environment> --env NAME[,NAME…] -- <command…>",
     )
     process.exit(64)
   }
   try {
-    process.exit(await run({ url, audience, bundle, names, command: positionals }))
+    process.exit(await run({ url, audience, environment, names, command: positionals }))
   } catch (error) {
     console.error(`broker-run: ${error instanceof BrokerError ? error.message : String(error)}`)
     process.exit(1)

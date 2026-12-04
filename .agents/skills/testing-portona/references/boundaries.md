@@ -12,10 +12,11 @@ Every path here is relative to `portona/`.
   - A failed effect fails the test.
   - Pass `Layer.empty` when the test needs no services.
 - **`test/issuer.ts`**: the stand-in issuer.
-  - Signing: `sign(claims, { key, kid })` signs real RS256 tokens. `signHs256` and `unsigned` build the forged ones.
+  - Signing: `sign(claims, { key, kid })` signs real tokens: `key` is `"issuer"` (RS256), `"pq"` (ML-DSA-65), `"es"` (ES256, which Portona refuses) or `"other"` (a key the JWKS lacks). `signHs256` and `unsigned` build the forged ones.
   - Claims: `validClaims(nowMs)` gives Amp claims for `acme/sync`; `githubClaims(nowMs)` gives GitHub Actions claims for `acme/deploy`.
-  - `TEST_POLICIES` holds those two policies, as a deployment would write them.
-  - `TestJwks` serves the issuer's public key; `AUDIENCE` is the audience to mint for.
+  - `TEST_ACCESS` holds the environments and grants, as a deployment would write them; `envId(name)` gives an environment's ID.
+  - `TestJwks` serves the issuer's public keys (`jwks`); `AUDIENCE` is the audience to mint for.
+  - `seed(db, wrappingKey, [[environment, name, value]], audience?)` stores secrets the way the Worker does, data key included.
 
 ## Domain tests
 
@@ -25,11 +26,11 @@ Effect tests against real D1, with the services provided as layers. Each file bu
 const { db } = await startMiniflare()
 const layer = Layer.mergeAll(
   Layer.succeed(Db, db),
-  Layer.succeed(Policies, TEST_POLICIES),
+  Layer.effect(Access, loadAccess(TEST_ACCESS)),
   TestJwks,
   Layer.effect(
-    MasterKeys,
-    Effect.map(importMasterKey(masterKey), (current) => ({ current })),
+    Wrapping,
+    Effect.map(importWrappingKey(wrappingKey, AUDIENCE), (current) => ({ current })),
   ),
 )
 

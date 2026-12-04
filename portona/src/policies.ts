@@ -1,17 +1,14 @@
-import { Context, Effect, Schema } from "effect"
-import { decodeAccess, decodePolicies, type Grant, type Policy } from "./config"
+import { Context, Effect } from "effect"
+import { decodeAccess, type Grant, type Policy } from "./config"
 import { Refused } from "./refusal"
 import type { Claims } from "./token"
 
 // Who may fetch what in this deployment: PORTONA_ACCESS's environments and
-// grants, plus PORTONA_POLICIES, where each bundle is an environment with no
-// ID and its policy an environment-wide grant "policy:<bundle>". Both change
-// only through a reviewed commit and a deploy of the deployment repository,
-// never from the admin pages. The issuer and audience are checked for every
-// token before a grant runs.
+// grants. They change only through a reviewed commit and a deploy of the
+// deployment repository, never from the admin pages. The issuer and audience
+// are checked for every token before a grant runs.
 export type EnvironmentInfo = {
-  // Null for a bundle from PORTONA_POLICIES.
-  readonly id: string | null
+  readonly id: string
   readonly protected: boolean
 }
 
@@ -22,38 +19,15 @@ export type AccessConfig = {
 
 export class Access extends Context.Service<Access, AccessConfig>()("portona/Access") {}
 
-export class InvalidAccess extends Schema.TaggedError<InvalidAccess>()("InvalidAccess", {
-  message: Schema.String,
-}) {}
-
-// Decodes both bindings strictly; either may be absent. A name may be a
-// bundle or a configured environment, not both, so it is never unclear which
-// grants apply.
-export const loadAccess = Effect.fnUntraced(function* (policies: unknown, access: unknown) {
-  const legacy = policies === undefined ? {} : yield* decodePolicies(policies)
+// Decodes PORTONA_ACCESS strictly. A Worker without it admits no one.
+export const loadAccess = Effect.fnUntraced(function* (access: unknown) {
   const configured =
     access === undefined ? { environments: {}, grants: {} } : yield* decodeAccess(access)
-  const both = Object.keys(legacy).filter((name) => Object.hasOwn(configured.environments, name))
-  if (both.length > 0) {
-    return yield* new InvalidAccess({
-      message: `in both PORTONA_POLICIES and PORTONA_ACCESS: ${both.join(", ")}`,
-    })
-  }
   const environments: Record<string, EnvironmentInfo> = {}
-  for (const name of Object.keys(legacy)) environments[name] = { id: null, protected: false }
   for (const [name, environment] of Object.entries(configured.environments)) {
     environments[name] = { id: environment.id, protected: environment.protected === true }
   }
-  const grants: Array<Grant> = [
-    ...Object.entries(legacy).map(([bundle, principal]): Grant => ({
-      id: `policy:${bundle}`,
-      environment: bundle,
-      principal,
-      permission: "fetch",
-      note: "PORTONA_POLICIES",
-    })),
-    ...Object.entries(configured.grants).map(([id, grant]): Grant => ({ ...grant, id })),
-  ]
+  const grants = Object.entries(configured.grants).map(([id, grant]): Grant => ({ ...grant, id }))
   return { environments, grants } satisfies AccessConfig
 })
 

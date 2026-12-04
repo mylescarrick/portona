@@ -52,8 +52,12 @@ const Stat = (h: H, label: string, value: number, detail: string) =>
       h.span.class("hidden text-xs text-muted-foreground sm:block").children(detail),
     )
 
+// Whether a secret sits under its environment's active data key, wrapped
+// by the current wrapping key.
 const keyPill = (h: H, current: boolean) =>
   current ? ui.StatusPill(h, "success", "Current key") : ui.StatusPill(h, "warning", "Older key")
+const isCurrent = (data: Data, dataKeyVersion: number | null, s: typeof SecretInfo.Type) =>
+  s.wrapping_key_id === data.wrappingKeyId && s.data_key_version === dataKeyVersion
 
 // Why the ledger refuses this environment, and the way out.
 const Conflict = (h: H, bundle: string, id: string, conflict: typeof LedgerConflict.Type) => {
@@ -152,6 +156,7 @@ const SecretRows = (
   data: Data,
   bundle: string,
   configured: boolean,
+  dataKeyVersion: number | null,
   rows: ReadonlyArray<typeof SecretInfo.Type>,
   now: number,
 ) =>
@@ -171,7 +176,7 @@ const SecretRows = (
     ),
     h.tbody.children(
       rows.map((s) => {
-        const current = s.key_id === data.keyId
+        const current = isCurrent(data, dataKeyVersion, s)
         return h.tr
           .key(s.name)
           .class(ui.row, "h-14")
@@ -213,14 +218,18 @@ const SecretRows = (
                   h,
                   "notebookPen",
                   `Edit details of ${s.name}`,
-                  AdminMessage.OpenedForm({ form: { _tag: "Details", secret: s } }),
+                  AdminMessage.OpenedForm({
+                    form: { _tag: "Details", secret: s },
+                  }),
                 ),
                 configured &&
                   iconButton(
                     h,
                     "pencil",
                     `Replace ${s.name}`,
-                    AdminMessage.OpenedForm({ form: { _tag: "Secret", bundle, name: s.name } }),
+                    AdminMessage.OpenedForm({
+                      form: { _tag: "Secret", bundle, name: s.name },
+                    }),
                   ),
                 iconButton(
                   h,
@@ -285,7 +294,11 @@ const FederationList = (h: H, federations: ReadonlyArray<typeof Federation.Type>
                 "trash",
                 `Delete ${f.name}`,
                 AdminMessage.ClickedDelete({
-                  deletion: { _tag: "DeleteFederation", bundle: f.bundle, name: f.name },
+                  deletion: {
+                    _tag: "DeleteFederation",
+                    bundle: f.bundle,
+                    name: f.name,
+                  },
                 }),
               ),
             ),
@@ -317,20 +330,19 @@ const AddMenu = (h: H, bundle: string, open: boolean) =>
         menu
           .trigger({ element: h.button.class(ui.button("outline", "sm")) })
           .children(ui.icon(h, "plus"), "Add", ui.icon(h, "chevronDown")),
-        menu
-          .positioner(h.div.class(ui.menuPositioner))
-          .children(
+        menu.positioner(h.div.class(ui.menuPositioner)).children(
+          menu.popup(h.div.class(ui.menuPopup)).children(
             menu
-              .popup(h.div.class(ui.menuPopup))
-              .children(
-                menu
-                  .item({ element: h.div.class(ui.menuItem), value: "secret" })
-                  .children(ui.icon(h, "keyRound"), "Secret"),
-                menu
-                  .item({ element: h.div.class(ui.menuItem), value: "federation" })
-                  .children(ui.icon(h, "link2"), "Federation"),
-              ),
+              .item({ element: h.div.class(ui.menuItem), value: "secret" })
+              .children(ui.icon(h, "keyRound"), "Secret"),
+            menu
+              .item({
+                element: h.div.class(ui.menuItem),
+                value: "federation",
+              })
+              .children(ui.icon(h, "link2"), "Federation"),
           ),
+        ),
       ),
   })
 
@@ -342,7 +354,7 @@ export const EnvironmentsPage = (
   now: number,
 ) => {
   const secrets = data.bundles.flatMap((b) => b.secrets)
-  const stale = secrets.filter((s) => s.key_id !== data.keyId)
+  const stale = secrets.filter((s) => s.wrapping_key_id !== data.wrappingKeyId)
   const unconfigured = data.bundles.filter((b) => !b.environment).length
   const exchanges = audit.filter((row) => row.action === "exchange")
   const granted = exchanges.filter((row) => row.outcome === "ok").length
@@ -371,77 +383,80 @@ export const EnvironmentsPage = (
           ? [
               ui.icon(h, "triangleAlert", "text-warning"),
               h.span(
-                `${stale.length} ${stale.length === 1 ? "secret uses" : "secrets use"} an older master key.`,
+                `${stale.length} ${stale.length === 1 ? "secret's data key is" : "secrets' data keys are"} wrapped by an older key.`,
               ),
               h.button
                 .class(ui.button("outline", "sm"), "ml-auto")
                 .attr("type", "button")
                 .on("click", AdminMessage.SelectedPage({ page: "keys" }))
-                .children("Re-encrypt"),
+                .children("Re-wrap"),
             ]
           : [
               ui.icon(h, "info", "text-muted-foreground"),
               h.span(
-                "Every secret is encrypted with the current key ",
-                h.span.class(ui.mono).children(data.keyId),
+                "Every data key is wrapped by the current key ",
+                h.span.class(ui.mono).children(data.wrappingKeyId),
                 ".",
               ),
             ]),
       ),
     ),
-    ...data.bundles.map(({ bundle, environment, ledger, grants, secrets: rows, federations }) => {
-      const configured = environment !== undefined
-      const conflict = typeof ledger === "object" && ledger !== null ? ledger : undefined
-      return h.div
-        .key(bundle)
-        .class(ui.card)
-        .children(
-          h.div
-            .class("flex items-center justify-between gap-4 px-5 py-4")
-            .children(
-              h.div
-                .class("flex min-w-0 items-center gap-3")
-                .children(
-                  ui.IconTile(h, "package", configured && !conflict ? "neutral" : "warning"),
-                  h.div
-                    .class("min-w-0")
-                    .children(
-                      h.div
-                        .class("flex flex-wrap items-center gap-2")
-                        .children(
-                          h.span.class("font-mono font-medium break-all").children(bundle),
-                          environment?.protected === true && ui.StatusPill(h, "info", "Protected"),
-                          conflict && ui.StatusPill(h, "warning", "ID conflict"),
-                        ),
-                      h.div
-                        .class("text-muted-foreground")
-                        .children(
-                          plural(rows.length, "secret", "secrets"),
-                          environment?.id &&
-                            h.span
-                              .class("ml-2 hidden font-mono text-xs sm:inline")
-                              .children(environment.id),
-                          !configured &&
-                            h.span
-                              .class(
-                                "ml-2 rounded-sm bg-warning/10 px-1.5 py-0.5 text-xs text-warning",
-                              )
-                              .children("Not configured"),
-                        ),
-                    ),
-                ),
-              configured && !conflict && AddMenu(h, bundle, model.menu === bundle),
-            ),
-          conflict && environment?.id && Conflict(h, bundle, environment.id, conflict),
-          grants.length > 0 && GrantList(h, grants, now),
-          rows.length === 0
-            ? h.p
-                .class("border-t px-5 py-4 text-muted-foreground")
-                .children("No secrets yet. Add one to start handing it out.")
-            : SecretRows(h, data, bundle, configured, rows, now),
-          federations.length > 0 && FederationList(h, federations),
-        )
-    }),
+    ...data.bundles.map(
+      ({ bundle, environment, ledger, dataKeyVersion, grants, secrets: rows, federations }) => {
+        const configured = environment !== undefined
+        const conflict = typeof ledger === "object" && ledger !== null ? ledger : undefined
+        return h.div
+          .key(bundle)
+          .class(ui.card)
+          .children(
+            h.div
+              .class("flex items-center justify-between gap-4 px-5 py-4")
+              .children(
+                h.div
+                  .class("flex min-w-0 items-center gap-3")
+                  .children(
+                    ui.IconTile(h, "package", configured && !conflict ? "neutral" : "warning"),
+                    h.div
+                      .class("min-w-0")
+                      .children(
+                        h.div
+                          .class("flex flex-wrap items-center gap-2")
+                          .children(
+                            h.span.class("font-mono font-medium break-all").children(bundle),
+                            environment?.protected === true &&
+                              ui.StatusPill(h, "info", "Protected"),
+                            conflict && ui.StatusPill(h, "warning", "ID conflict"),
+                          ),
+                        h.div
+                          .class("text-muted-foreground")
+                          .children(
+                            plural(rows.length, "secret", "secrets"),
+                            environment?.id &&
+                              h.span
+                                .class("ml-2 hidden font-mono text-xs sm:inline")
+                                .children(environment.id),
+                            !configured &&
+                              h.span
+                                .class(
+                                  "ml-2 rounded-sm bg-warning/10 px-1.5 py-0.5 text-xs text-warning",
+                                )
+                                .children("Not configured"),
+                          ),
+                      ),
+                  ),
+                configured && !conflict && AddMenu(h, bundle, model.menu === bundle),
+              ),
+            conflict && environment?.id && Conflict(h, bundle, environment.id, conflict),
+            grants.length > 0 && GrantList(h, grants, now),
+            rows.length === 0
+              ? h.p
+                  .class("border-t px-5 py-4 text-muted-foreground")
+                  .children("No secrets yet. Add one to start handing it out.")
+              : SecretRows(h, data, bundle, configured, dataKeyVersion, rows, now),
+            federations.length > 0 && FederationList(h, federations),
+          )
+      },
+    ),
   ]
 }
 
@@ -581,18 +596,18 @@ export const AuditPage = (h: H, audit: ReadonlyArray<Audit>, filter: AuditFilter
 
 export const KeysPage = (h: H, data: Data) => {
   const all = data.bundles.flatMap((b) => b.secrets)
-  const copied = all.filter((s) => s.data_keyed).length
-  const reading = data.bundles.filter((b) => b.dataKeyReads).map((b) => b.bundle)
-  const counts = new Map<string, number>()
-  for (const s of all) counts.set(s.key_id, (counts.get(s.key_id) ?? 0) + 1)
-  const older = [...counts].filter(([id]) => id !== data.keyId)
-  const stale = older.reduce((n, [, c]) => n + c, 0)
+  // Secrets by the wrapping key their data key is wrapped with.
+  const counts = new Map<string, number>([[data.wrappingKeyId, 0]])
+  if (data.previousWrappingKeyId) counts.set(data.previousWrappingKeyId, 0)
+  for (const s of all) counts.set(s.wrapping_key_id, (counts.get(s.wrapping_key_id) ?? 0) + 1)
+  const onPrevious = all.filter((s) => s.wrapping_key_id !== data.wrappingKeyId).length
+  const environments = data.bundles.filter((b) => b.dataKeyVersion !== null)
   const pending = h.isRunning(Call)
   return [
     ui.PageHeader(
       h,
       "Keys",
-      "Secrets are encrypted with AES-256-GCM under the Worker's master key.",
+      "Each environment's secrets are encrypted with AES-256-GCM under its own data key, wrapped by the Worker's wrapping key.",
     ),
     h.div.class(ui.card).children(
       h.div.class("flex items-center justify-between gap-4 px-5 py-4").children(
@@ -603,22 +618,24 @@ export const KeysPage = (h: H, data: Data) => {
             h.div
               .class("min-w-0")
               .children(
-                h.div.class("font-medium").children("Encryption keys in use"),
+                h.div.class("font-medium").children("Wrapping key"),
                 h.div
                   .class("text-muted-foreground")
                   .children(
-                    stale === 0
-                      ? "Every secret uses the current key."
-                      : `${stale} ${stale === 1 ? "secret uses" : "secrets use"} an older key.`,
+                    data.previousWrappingKeyId === null
+                      ? "Every data key is wrapped by the current key."
+                      : onPrevious === 0
+                        ? "Rotation re-wrapped: delete PORTONA_WRAPPING_KEY_PREVIOUS."
+                        : `Rotating: ${plural(onPrevious, "secret's data key is", "secrets' data keys are")} still wrapped by the previous key.`,
                   ),
               ),
           ),
         h.button
           .class(ui.button("outline", "sm"))
           .attr("type", "button")
-          .disabled(stale === 0 || pending)
-          .on("click", AdminMessage.ClickedReencrypt())
-          .children(ui.icon(h, "refreshCw"), "Re-encrypt", ui.wide(h, " with the current key")),
+          .disabled(data.previousWrappingKeyId === null || onPrevious === 0 || pending)
+          .on("click", AdminMessage.ClickedRewrap())
+          .children(ui.icon(h, "refreshCw"), "Re-wrap", ui.wide(h, " with the current key")),
       ),
       table(
         h,
@@ -633,7 +650,7 @@ export const KeysPage = (h: H, data: Data) => {
           "border-t",
         ),
         h.tbody.children(
-          [[data.keyId, counts.get(data.keyId) ?? 0] as const, ...older].map(([id, count]) =>
+          [...counts].map(([id, count]) =>
             h.tr
               .key(id)
               .class(ui.row, "h-12")
@@ -642,9 +659,11 @@ export const KeysPage = (h: H, data: Data) => {
                 h.td
                   .class(ui.cell)
                   .children(
-                    id === data.keyId
+                    id === data.wrappingKeyId
                       ? ui.StatusPill(h, "success", "Current", ui.wide(h, " key"))
-                      : ui.StatusPill(h, "warning", "Older", ui.wide(h, " key")),
+                      : id === data.previousWrappingKeyId
+                        ? ui.StatusPill(h, "warning", "Previous", ui.wide(h, " key"))
+                        : ui.StatusPill(h, "destructive", "Not loaded"),
                   ),
                 h.td
                   .class(ui.cell, "pr-5 text-right font-mono tabular-nums")
@@ -657,69 +676,82 @@ export const KeysPage = (h: H, data: Data) => {
         h,
         ui.icon(h, "info", "mt-0.5"),
         h.span(
-          "Keep every retired key, by id, for 90 days: backups made before re-encrypting still need it.",
+          "Rotate it with ",
+          h.span.class(ui.mono).children("portona-keys rotate"),
+          ", which escrows the new key to your team's age post-quantum recipients before the Worker gets it. Keep every escrow, and at least one recipient's identity, for as long as a backup needs its key.",
         ),
       ),
     ),
     h.div.class(ui.card).children(
-      h.div.class("flex items-center gap-3 px-5 py-4").children(
-        ui.IconTile(h, "keyRound"),
-        h.div
-          .class("min-w-0")
-          .children(
-            h.div
-              .class("flex flex-wrap items-center gap-2")
-              .children(
-                h.span.class("font-medium").children("Wrapping key"),
-                data.wrappingKeyId
-                  ? ui.StatusPill(
-                      h,
-                      copied > 0 ? "success" : "info",
-                      copied > 0 ? "In use" : "Set, not used yet",
-                    )
-                  : ui.StatusPill(h, "warning", "Not set"),
-              ),
-            h.div
-              .class("text-muted-foreground")
-              .children(
-                ...(data.wrappingKeyId
-                  ? [
-                      h.span.class(ui.mono).children(data.wrappingKeyId),
-                      h.span(
-                        " · ",
-                        h.span.class("tabular-nums").children(String(copied)),
-                        " of ",
-                        h.span.class("tabular-nums").children(String(all.length)),
-                        " secrets under data keys",
-                      ),
-                      reading.length > 0 &&
-                        h.div(
-                          "Exchanges read data keys for ",
-                          h.span.class(ui.mono).children(reading.join(", ")),
-                        ),
-                    ]
-                  : [
-                      "Set it with ",
-                      h.span.class(ui.mono).children("portona-keys init"),
-                      ", which escrows it to your team's SSH keys first.",
-                    ]),
-              ),
-          ),
-        data.wrappingKeyId !== null &&
-          h.button
-            .class(ui.button("outline", "sm"), "ml-auto")
-            .attr("type", "button")
-            .disabled(copied === all.length || pending)
-            .on("click", AdminMessage.ClickedBackfill())
-            .children(ui.icon(h, "refreshCw"), "Backfill", ui.wide(h, " data keys")),
-      ),
-      ui.CardNote(
-        h,
-        ui.icon(h, "info", "mt-0.5"),
-        h.span(
-          "It wraps each environment's own data key. Backfill copies secrets of environments in the ledger; others stay quarantined until their environment has an ID. Keep its escrow file and at least one recipient's private key for as long as any backup needs it: without them, those secrets can't be recovered.",
+      h.div
+        .class("flex items-center gap-3 px-5 py-4")
+        .children(
+          ui.IconTile(h, "keyRound"),
+          h.div
+            .class("min-w-0")
+            .children(
+              h.div.class("font-medium").children("Data keys"),
+              h.div
+                .class("text-muted-foreground")
+                .children(
+                  "Rotating one re-encrypts its environment's secrets under a new data key, then deletes the old one.",
+                ),
+            ),
         ),
-      ),
+      environments.length === 0
+        ? h.div
+            .class("border-t px-5 py-4 text-muted-foreground")
+            .children("An environment gets its data key with its first secret.")
+        : table(
+            h,
+            "",
+            head(
+              h,
+              [
+                ["Environment", "pl-5"],
+                ["Data key", ""],
+                ["Secrets", "hidden text-right sm:table-cell"],
+                ["", "pr-5"],
+              ],
+              "border-t",
+            ),
+            h.tbody.children(
+              environments.map((b) => {
+                const older = b.secrets.filter((s) => s.data_key_version !== b.dataKeyVersion)
+                return h.tr
+                  .key(b.bundle)
+                  .class(ui.row, "h-12")
+                  .children(
+                    h.td
+                      .class(ui.cell, "pl-5 font-mono break-all whitespace-normal")
+                      .children(b.bundle),
+                    h.td
+                      .class(ui.cell)
+                      .children(
+                        h.div
+                          .class("flex items-center gap-2")
+                          .children(
+                            h.span.class("font-mono tabular-nums").children(`v${b.dataKeyVersion}`),
+                            older.length > 0 &&
+                              ui.StatusPill(h, "warning", `${older.length} on older`),
+                          ),
+                      ),
+                    h.td
+                      .class(ui.cell, "hidden text-right font-mono tabular-nums sm:table-cell")
+                      .children(String(b.secrets.length)),
+                    h.td.class(ui.cell, "pr-5 text-right").children(
+                      b.environment !== undefined &&
+                        h.button
+                          .class(ui.button("outline", "sm"))
+                          .attr("type", "button")
+                          .disabled(pending)
+                          .on("click", AdminMessage.ClickedRotate({ bundle: b.bundle }))
+                          .children("Rotate"),
+                    ),
+                  )
+              }),
+            ),
+          ),
     ),
   ]
 }

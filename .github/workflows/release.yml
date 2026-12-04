@@ -25,7 +25,7 @@ jobs:
         working-directory: portona
       - run: bun pm pack
         working-directory: portona
-      # Install, assemble and run the packed tarball, as a deployment would,
+      # Install, declare and run the packed tarball, as a deployment would,
       # before anything is published.
       - run: bun scripts/release-smoke.ts portona-*.tgz
         working-directory: portona

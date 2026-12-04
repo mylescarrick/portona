@@ -5,7 +5,7 @@
 <figure class="diagram escrow not-content">
   <svg
     role="img"
-    aria-label="Wrapping key escrow: each recipient keeps an RSA private key in 1Password and adds its public key to portona-recipients.pub in the deployment repository. portona-keys init, run by an agent or operator with a cf login, reads those keys, encrypts a new wrapping key to each one into an escrow file, commits and pushes it to the repository, and only then sets PORTONA_WRAPPING_KEY on the Worker. To recover, any one recipient pipes their private key and the escrow file into portona-keys recover, which can put the key back on a Worker."
+    aria-label="Wrapping key escrow: each recipient keeps an age post-quantum identity in 1Password and adds its recipient to portona-recipients.pub in the deployment repository. portona-keys init, run by an agent or operator with a cf login, reads those recipients, encrypts a new wrapping key to all of them into an escrow file, commits and pushes it to the repository, and only then sets PORTONA_WRAPPING_KEY on the Worker. To recover, any one recipient pipes their identity and the escrow file into portona-keys recover, which can put the key back on a Worker."
   ></svg>
   <figcaption class="legend">
     <span><i class="muted"></i>Once per recipient</span>
@@ -18,8 +18,8 @@
   import { mount, type Layout } from "./diagram"
 
   const nodes: Record<string, [string, string]> = {
-    op: ["1Password", "each recipient's RSA key"],
-    recips: ["portona-recipients.pub", "RSA public keys, 3072+ bits"],
+    op: ["1Password", "each recipient's age identity"],
+    recips: ["portona-recipients.pub", "age1pq1… recipients"],
     init: ["portona-keys init", "agent or operator, cf login"],
     escrow: ["keys/…-wrapping-<id>.json", "ciphertext, pushed first"],
     worker: ["Portona Worker", "PORTONA_WRAPPING_KEY"],
@@ -44,7 +44,7 @@
       { p: [[500, 60], [466, 60], [466, 254], [420, 254]], l: "3 encrypt, 4 push", at: [472, 150], a: "start", hot: 1 },
       { p: [[600, 68], [600, 230]], l: "5 then set secret", at: [606, 150], a: "start", hot: 1 },
       { p: [[236, 254], [160, 254]], l: "ciphertext", at: [190, 248], dash: 1 },
-      { p: [[80, 68], [80, 230]], l: "private key", at: [86, 150], a: "start", dash: 1 },
+      { p: [[80, 68], [80, 230]], l: "identity", at: [86, 150], a: "start", dash: 1 },
       { p: [[80, 278], [80, 312], [600, 312], [600, 278]], l: "the key, to put back", at: [340, 328], dash: 1 },
     ],
   }
@@ -54,7 +54,7 @@
     groups: [],
     names: { escrow: "Escrow file" },
     subs: {
-      op: "recipients' RSA keys",
+      op: "recipients' age identities",
       recips: "deployment repo",
       init: "agent, cf login",
       escrow: "keys/, pushed first",

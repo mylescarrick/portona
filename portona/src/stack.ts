@@ -4,7 +4,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy"
 import { Effect } from "effect"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { decodeAdminConfig, type Access, type AdminConfig, type Policies } from "./config"
+import { decodeAdminConfig, type Access, type AdminConfig } from "./config"
 import { loadAccess } from "./policies"
 
 // Portona's Cloudflare resources, declared with Alchemy and exported as
@@ -16,8 +16,8 @@ import { loadAccess } from "./policies"
 // built by `bun run build:release` and run by release smoke), uploaded byte
 // for byte: Alchemy never rebundles it.
 //
-// Keys are never declared here. BROKER_MASTER_KEY is set with `cf`, and
-// PORTONA_WRAPPING_KEY by `portona-keys init` once its escrow is on origin;
+// Keys are never declared here. PORTONA_WRAPPING_KEY is set by `portona-keys
+// init` once its escrow is on origin, the only key the Worker holds;
 // Alchemy leaves secrets it didn't upload alone. No key may pass through a
 // deploy tool's props or state, and the Worker that holds them, the database
 // and the backups are protected: a plan that would delete or replace one
@@ -29,11 +29,9 @@ export type PortonaProps = {
   readonly name: string
   // BROKER_AUDIENCE: tokens minted for another deployment are refused.
   readonly audience: string
-  // PORTONA_ACCESS and PORTONA_POLICIES, decoded as strictly as the Worker
-  // decodes them, so a configuration it would refuse fails the plan. At
-  // least one.
-  readonly access?: Access
-  readonly policies?: Policies
+  // PORTONA_ACCESS, decoded as strictly as the Worker decodes it, so a
+  // configuration it would refuse fails the plan.
+  readonly access: Access
   // Per client IP, 60 s windows. Namespace IDs are unique in the account.
   readonly rateLimit: { readonly namespaceId: number; readonly limit?: number }
   // The admin pages, behind a Cloudflare Access application on `<host>/admin`
@@ -70,10 +68,7 @@ export const CRON = "17 3 * * *"
 export const Portona = (props: PortonaProps) =>
   Effect.gen(function* () {
     // Fail at plan time for anything the Worker would refuse at run time.
-    if (props.access === undefined && props.policies === undefined) {
-      return yield* Effect.die(new Error("Portona needs access, policies or both"))
-    }
-    yield* loadAccess(props.policies, props.access)
+    yield* loadAccess(props.access)
     const admin = props.admin
     // The audience comes from the Access application at deploy time.
     if (admin) {
@@ -137,8 +132,7 @@ export const Portona = (props: PortonaProps) =>
           namespaceId: props.rateLimit.namespaceId,
           simple: { limit: props.rateLimit.limit ?? 30, period: 60 },
         }),
-        ...(props.access && { PORTONA_ACCESS: props.access }),
-        ...(props.policies && { PORTONA_POLICIES: props.policies }),
+        PORTONA_ACCESS: props.access,
         ...(adminConfig && { PORTONA_ADMIN: adminConfig }),
         ...(props.maintenance && { PORTONA_MAINTENANCE: "on" }),
       },

@@ -5,6 +5,7 @@
 //
 //   bun run preview:admin            # http://localhost:8788/admin
 //   PORT=9000 MAINT=1 bun run preview:admin
+//   ROTATING=1 bun run preview:admin # mid wrapping-key rotation
 //
 // Every value here is a placeholder. Never seed real names or secrets.
 import { Glob } from "bun"
@@ -12,8 +13,9 @@ import { Effect, Layer } from "effect"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { join } from "node:path"
-import { importMasterKey, MasterKeys } from "../src/crypto"
-import { Db, setDetails, setFederation, setSecret, writeAudit } from "../src/store"
+import { importWrappingKey, Wrapping } from "../src/crypto"
+import { recordEnvironment } from "../src/ledger"
+import { Db, rotateDataKey, setDetails, setFederation, setSecret, writeAudit } from "../src/store"
 import { applyMigrations } from "../test/miniflare"
 
 const out = join(import.meta.dir, "..", ".cloudflare/output/v1/workers/default")
@@ -24,6 +26,15 @@ const accessKey = await generateKeyPair("RS256")
 const jwk = { ...(await exportJWK(accessKey.publicKey)), kid: "a", alg: "RS256" }
 const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 const [previousKey, currentKey] = [randomKey(), randomKey()]
+const AUDIENCE = "urn:portona:preview"
+const ID: Record<string, string> = {
+  "acme/sync": "env_5r1y8t3u6i",
+  "acme/deploy": "env_2p9o4l7k0j",
+  // In the ledger, no longer configured.
+  "acme/retired": "env_9h6g3f0d2s",
+  "webapp/staging": "env_3k9q2m7x1c",
+  "webapp/production": "env_8f2w6n4z0d",
+}
 
 const built = (await Bun.file(`${out}/worker.config.json`).json()) as {
   compatibilityDate: string
@@ -49,26 +60,34 @@ const mf = new Miniflare({
         env: {
           DB: { type: "d1" },
           BACKUPS: { type: "r2" },
-          BROKER_AUDIENCE: { type: "text", value: "urn:portona:preview" },
-          BROKER_MASTER_KEY: { type: "text", value: currentKey },
-          BROKER_MASTER_KEY_PREVIOUS: { type: "text", value: previousKey },
+          BROKER_AUDIENCE: { type: "text", value: AUDIENCE },
           ...(process.env.MAINT ? { PORTONA_MAINTENANCE: { type: "text", value: "on" } } : {}),
-          // NOWRAP=1 shows the keys page before `portona-keys init`.
-          ...(process.env.NOWRAP
-            ? {}
-            : { PORTONA_WRAPPING_KEY: { type: "text", value: randomKey() } }),
-          PORTONA_POLICIES: {
-            type: "json",
-            value: { "acme/sync": policy("project-sync"), "acme/deploy": policy("project-deploy") },
-          },
+          PORTONA_WRAPPING_KEY: { type: "text", value: currentKey },
+          ...(process.env.ROTATING
+            ? { PORTONA_WRAPPING_KEY_PREVIOUS: { type: "text", value: previousKey } }
+            : {}),
           PORTONA_ACCESS: {
             type: "json",
             value: {
               environments: {
+                "acme/sync": { id: "env_5r1y8t3u6i" },
+                "acme/deploy": { id: "env_2p9o4l7k0j" },
                 "webapp/staging": { id: "env_3k9q2m7x1c" },
                 "webapp/production": { id: "env_8f2w6n4z0d", protected: true },
               },
               grants: {
+                "amp-sync": {
+                  environment: "acme/sync",
+                  principal: policy("project-sync"),
+                  permission: "fetch",
+                  note: "Syncs content from orbs",
+                },
+                "amp-deploy": {
+                  environment: "acme/deploy",
+                  principal: policy("project-deploy"),
+                  permission: "fetch",
+                  note: "Deploys from orbs",
+                },
                 "amp-webapp-twilio": {
                   environment: "webapp/staging",
                   principal: policy("project-webapp"),
@@ -135,8 +154,10 @@ const mf = new Miniflare({
   ],
 } as never)
 
-// Seed: one secret on the previous key (so re-encrypt has work), one at v2,
-// one in a bundle no policy names, and a few exchange audit rows.
+// Seed: a few secrets in each environment, one environment whose data key
+// was rotated, one name in the ledger no longer configured, and a few
+// exchange audit rows. With ROTATING=1, acme/sync's data key is still
+// wrapped by the previous wrapping key.
 const db = await mf.getD1Database("DB")
 await applyMigrations(db)
 // CONFLICT=1 shows webapp/staging recreated: the ledger holds the name under
@@ -152,16 +173,23 @@ const withKey = (key: string) =>
     Layer.merge(
       Layer.succeed(Db, db as never),
       Layer.effect(
-        MasterKeys,
-        Effect.map(importMasterKey(key), (current) => ({ current })),
+        Wrapping,
+        Effect.map(importWrappingKey(key, AUDIENCE), (current) => ({ current })),
       ),
     ),
   )
 const seed = (key: string, bundle: string, name: string, value: string) =>
-  Effect.runPromise(setSecret({ bundle, name, value, actor: ADMIN }).pipe(withKey(key)))
-await seed(previousKey, "acme/sync", "STAGING_ACCESS_CLIENT_ID", "x")
-await seed(currentKey, "acme/sync", "EMDASH_TOKEN", "x")
-await seed(currentKey, "acme/sync", "EMDASH_TOKEN", "y")
+  Effect.runPromise(
+    Effect.andThen(
+      recordEnvironment(ID[bundle], bundle),
+      setSecret({ bundle, environment_id: ID[bundle], name, value, actor: ADMIN }),
+      // With CONFLICT=1, webapp/staging's writes are refused, as the Worker's are.
+    ).pipe(Effect.exit, withKey(key)),
+  )
+const syncKey = process.env.ROTATING ? previousKey : currentKey
+await seed(syncKey, "acme/sync", "STAGING_ACCESS_CLIENT_ID", "x")
+await seed(syncKey, "acme/sync", "EMDASH_TOKEN", "x")
+await seed(syncKey, "acme/sync", "EMDASH_TOKEN", "y")
 await seed(currentKey, "acme/retired", "OLD", "z")
 for (const bundle of ["webapp/staging", "webapp/production"]) {
   for (const name of ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"]) {
@@ -169,11 +197,19 @@ for (const bundle of ["webapp/staging", "webapp/production"]) {
   }
 }
 await seed(currentKey, "webapp/staging", "GRAPH_CLIENT_SECRET", "x")
+await Effect.runPromise(
+  rotateDataKey({
+    bundle: "webapp/production",
+    environment_id: ID["webapp/production"],
+    actor: ADMIN,
+  }).pipe(withKey(currentKey)),
+)
 const run = <A, E>(effect: Effect.Effect<A, E, Db>) =>
   Effect.runPromise(effect.pipe(Effect.provideService(Db, db as never)))
 await run(
   setDetails({
     bundle: "webapp/production",
+    environment_id: ID["webapp/production"],
     name: "TWILIO_AUTH_TOKEN",
     owner: "Platform team",
     expires_at: "2027-05-31",
@@ -184,6 +220,7 @@ await run(
 await run(
   setDetails({
     bundle: "webapp/staging",
+    environment_id: ID["webapp/staging"],
     name: "GRAPH_CLIENT_SECRET",
     owner: "Platform team",
     expires_at: "2026-12-10",
@@ -194,6 +231,7 @@ await run(
 await run(
   setFederation({
     bundle: "webapp/production",
+    environment_id: ID["webapp/production"],
     name: "entra-graph",
     provider: "entra",
     issuer: "https://token.actions.githubusercontent.com",
@@ -207,6 +245,7 @@ await run(
 await run(
   setFederation({
     bundle: "webapp/staging",
+    environment_id: ID["webapp/staging"],
     name: "aws-uploads",
     provider: "aws",
     issuer: "https://token.actions.githubusercontent.com",
@@ -226,7 +265,8 @@ for (const outcome of ["ok", "policy_mismatch:project_id", "replayed_jti"]) {
       bundle: "acme/sync",
       names: outcome === "ok" ? ["EMDASH_TOKEN", "STAGING_ACCESS_CLIENT_ID"] : [],
       outcome,
-      grant_ids: outcome === "ok" ? ["policy:acme/sync"] : undefined,
+      environment_id: ID["acme/sync"],
+      grant_ids: outcome === "ok" ? ["amp-sync"] : undefined,
     }).pipe(withKey(currentKey)),
   )
 }

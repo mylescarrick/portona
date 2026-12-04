@@ -73,7 +73,7 @@ Pass it with `PORTONA_ACCESS: bindings.json(access)` in `cloudflare.config.ts`.
   - **Retired:** the ID was retired. Give the environment a new one.
 
   The daily cron fails, naming each conflict, so a mistaken deploy shows within a day even if
-  nothing uses the environment. `PORTONA_POLICIES` environments have no ID and aren't in the ledger.
+  nothing uses the environment.
 
 - **Production is marked protected.** A name ending in `/production` must set `protected: true`. In
   0.4 the flag changes nothing else, since every grant lives in git; later releases will keep
@@ -132,25 +132,6 @@ Every refusal gets the same 403. The audit log records why:
 | `name_not_granted:<name>` | A name no matching grant allows.                                     |
 | `name_missing:<name>`     | A granted name with no secret.                                       |
 
-## `PORTONA_POLICIES`
-
-The original form still works, alone or beside `PORTONA_ACCESS`. Each entry is an environment with
-no ID and one environment-wide grant, recorded as `policy:<name>`:
-
-```ts
-import type { Policies } from "portona/config"
-
-export const policies = {
-  "outlearn/sync": {
-    issuer: "amp",
-    claims: { user_id: "user_…", project_id: "project-…", token_use: "exchanged" },
-  },
-} satisfies Policies
-```
-
-A name can't be in both bindings. Move an entry to `PORTONA_ACCESS` by removing it from
-`PORTONA_POLICIES` in the same commit.
-
 ## Issuers
 
 |              | `amp`                                             | `github-actions`                                                                           |
@@ -186,7 +167,7 @@ other issuer is refused.
   shared.
 - **Strict decoding.** An unknown key is an error, not ignored, so a misspelt claim or field fails
   the build instead of silently dropping a check. `bun check` catches it in the editor,
-  `portona-assemble` refuses it at build time, and the Worker refuses every exchange if its access
+  `portona/stack` refuses it when Alchemy plans, and the Worker refuses every exchange if its access
   configuration doesn't decode.
 
 Environments and grants change only through a reviewed commit and a deploy, never from the admin

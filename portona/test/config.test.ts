@@ -1,99 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { decodeAccess, decodePolicies } from "../src/config"
-import { loadAccess } from "../src/policies"
+import { decodeAccess } from "../src/config"
 import { effect } from "./effect"
-import { TEST_ACCESS, TEST_POLICIES } from "./issuer"
-
-const claims = TEST_POLICIES["acme/sync"].claims
-const rejects = (policies: unknown) =>
-  Effect.gen(function* () {
-    const error = yield* Effect.flip(decodePolicies(policies))
-    expect(error._tag).toBe("SchemaError")
-  })
-
-effect(
-  "a valid policy set decodes",
-  () => Effect.asVoid(decodePolicies(TEST_POLICIES)),
-  Layer.empty,
-)
-
-effect(
-  "a misspelt claim is an error, not an ignored check",
-  () =>
-    rejects({
-      "acme/sync": { issuer: "amp", claims: { ...claims, projectid: "other" } },
-    }),
-  Layer.empty,
-)
-
-effect(
-  "a policy must name both the user and the project",
-  () =>
-    Effect.gen(function* () {
-      yield* rejects({ "acme/sync": { issuer: "amp", claims: { user_id: "u" } } })
-      yield* rejects({ "acme/sync": { issuer: "amp", claims: { project_id: "p" } } })
-    }),
-  Layer.empty,
-)
-
-effect(
-  "a policy must require token_use to be exchanged",
-  () =>
-    Effect.gen(function* () {
-      const { token_use: _, ...withoutTokenUse } = claims
-      yield* rejects({ "acme/sync": { issuer: "amp", claims: withoutTokenUse } })
-      yield* rejects({ "acme/sync": { issuer: "amp", claims: { ...claims, token_use: "id" } } })
-    }),
-  Layer.empty,
-)
-
-effect(
-  "bundle names are namespaced by owner",
-  () => rejects({ sync: TEST_POLICIES["acme/sync"] }),
-  Layer.empty,
-)
-
-const github = TEST_POLICIES["acme/deploy"]
-
-effect(
-  "a GitHub Actions policy must pin every claim of its profile",
-  () =>
-    Effect.gen(function* () {
-      for (const name of Object.keys(github.claims)) {
-        const { [name as keyof typeof github.claims]: _, ...rest } = github.claims
-        yield* rejects({ "acme/deploy": { ...github, claims: rest } })
-      }
-    }),
-  Layer.empty,
-)
-
-effect(
-  "a GitHub Actions policy can only admit push and workflow_dispatch events",
-  () =>
-    Effect.gen(function* () {
-      for (const event_name of ["pull_request", "pull_request_target", "workflow_run", ""]) {
-        yield* rejects({ "acme/deploy": { ...github, claims: { ...github.claims, event_name } } })
-      }
-      yield* decodePolicies({
-        "acme/deploy": { ...github, claims: { ...github.claims, event_name: "workflow_dispatch" } },
-      })
-    }),
-  Layer.empty,
-)
-
-effect(
-  "a misspelt GitHub claim, or another issuer's claim, is an error",
-  () =>
-    Effect.gen(function* () {
-      yield* rejects({
-        "acme/deploy": { ...github, claims: { ...github.claims, repositoryid: "2002" } },
-      })
-      yield* rejects({ "acme/deploy": { ...github, claims: { ...github.claims, ...claims } } })
-      yield* rejects({ "acme/deploy": { ...github, issuer: "vercel" } })
-    }),
-  Layer.empty,
-)
+import { TEST_ACCESS } from "./issuer"
 
 const access = TEST_ACCESS
 const grant = access.grants["amp-dev-twilio"]
@@ -102,6 +11,92 @@ const rejectsAccess = (value: unknown) =>
     const error = yield* Effect.flip(decodeAccess(value))
     expect(error._tag).toBe("SchemaError")
   })
+
+// A grant's principal says which tokens it admits; each issuer's must pin
+// the claims of its profile.
+const amp = access.grants["amp-sync"]
+const github = access.grants["gh-deploy"]
+const claims = amp.principal.claims
+const rejects = (g: object) => rejectsAccess({ ...access, grants: { g } })
+const withPrincipal = (base: typeof amp | typeof github, principal: object) => ({
+  ...base,
+  principal,
+})
+
+effect(
+  "a misspelt claim is an error, not an ignored check",
+  () => rejects(withPrincipal(amp, { issuer: "amp", claims: { ...claims, projectid: "other" } })),
+  Layer.empty,
+)
+
+effect(
+  "an Amp principal must name both the user and the project",
+  () =>
+    Effect.gen(function* () {
+      yield* rejects(withPrincipal(amp, { issuer: "amp", claims: { user_id: "u" } }))
+      yield* rejects(withPrincipal(amp, { issuer: "amp", claims: { project_id: "p" } }))
+    }),
+  Layer.empty,
+)
+
+effect(
+  "an Amp principal must require token_use to be exchanged",
+  () =>
+    Effect.gen(function* () {
+      const { token_use: _, ...withoutTokenUse } = claims
+      yield* rejects(withPrincipal(amp, { issuer: "amp", claims: withoutTokenUse }))
+      yield* rejects(withPrincipal(amp, { issuer: "amp", claims: { ...claims, token_use: "id" } }))
+    }),
+  Layer.empty,
+)
+
+effect(
+  "environment names are namespaced by app",
+  () => rejectsAccess({ environments: { sync: { id: "env_syncsync1" } }, grants: {} }),
+  Layer.empty,
+)
+
+effect(
+  "a GitHub Actions principal must pin every claim of its profile",
+  () =>
+    Effect.gen(function* () {
+      for (const name of Object.keys(github.principal.claims)) {
+        const { [name as keyof typeof github.principal.claims]: _, ...rest } =
+          github.principal.claims
+        yield* rejects(withPrincipal(github, { ...github.principal, claims: rest }))
+      }
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a GitHub Actions principal can only admit push and workflow_dispatch events",
+  () =>
+    Effect.gen(function* () {
+      const event = (event_name: string) =>
+        withPrincipal(github, {
+          ...github.principal,
+          claims: { ...github.principal.claims, event_name },
+        })
+      for (const event_name of ["pull_request", "pull_request_target", "workflow_run", ""]) {
+        yield* rejects(event(event_name))
+      }
+      yield* decodeAccess({ ...access, grants: { g: event("workflow_dispatch") } })
+    }),
+  Layer.empty,
+)
+
+effect(
+  "a misspelt GitHub claim, or another issuer's claim, is an error",
+  () =>
+    Effect.gen(function* () {
+      const p = github.principal
+      yield* rejects(withPrincipal(github, { ...p, claims: { ...p.claims, repositoryid: "2002" } }))
+      yield* rejects(withPrincipal(github, { ...p, claims: { ...p.claims, ...claims } }))
+      yield* rejects(withPrincipal(github, { ...p, issuer: "vercel" }))
+    }),
+  Layer.empty,
+)
 
 effect(
   "a valid access configuration decodes",
@@ -121,23 +116,6 @@ effect(
       for (const id of ["Upper", "-lead", "has space", "policy:acme/sync"]) {
         yield* rejectsAccess({ ...access, grants: { [id]: grant } })
       }
-    }),
-  Layer.empty,
-)
-
-effect(
-  "a name in both PORTONA_POLICIES and PORTONA_ACCESS is refused, so its old grant can't linger",
-  () =>
-    Effect.gen(function* () {
-      const withSync = {
-        ...access,
-        environments: { ...access.environments, "acme/sync": { id: "env_acmesync1" } },
-      }
-      // The same configuration decodes on its own, so the refusal comes from the overlap.
-      yield* loadAccess(undefined, withSync)
-      const error = yield* Effect.flip(loadAccess(TEST_POLICIES, withSync))
-      expect(error._tag).toBe("InvalidAccess")
-      expect(error.message).toContain("acme/sync")
     }),
   Layer.empty,
 )

@@ -6,7 +6,7 @@ description: Run a command in an Amp orb or a GitHub Actions job with secrets fr
 `broker-run` mints a workload token, fetches the named secrets from an environment and runs a
 command with them in its environment. In an Amp orb it mints a 60-second Amp token; in a GitHub Actions job it uses the
 job's OIDC token. It needs `BROKER_URL` (https) and `BROKER_AUDIENCE`, which are not
-secret. `--bundle` is the older name for `--environment`.
+secret.
 
 Install it from a release tarball, so your lockfile pins its hash, and run it from
 `node_modules/.bin`:

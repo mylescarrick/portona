@@ -28,7 +28,7 @@ Portona is a secrets broker. Its tests prove who gets secrets, what gets recorde
 - **HTTP handlers** (`handleExchange`, `handleAdmin`): what does the caller see? This covers status, body, headers, identical refusals and nothing written before the checks.
 - **Built Worker in workerd** (`test/worker.test.ts`): is it wired correctly? This covers routes and path spellings, the Access gate, bindings, the cron, and the real `broker-run` client.
 - **Stack** (`test/stack.test.ts`): what `portona/stack` declares, read from its declarations without planning: removal policies, the Access path, bindings and that no key is declared. Planning or deploying needs Cloudflare and happens on staging.
-- **Release** (`scripts/release-smoke.ts`): can a deployment install the packed tarball, assemble it and run it?
+- **Release** (`scripts/release-smoke.ts`): can a deployment install the packed tarball, declare it with `portona/stack` and run it?
 - **Staging** (in the deployment repository): only what workerd can't show, such as edge Access, live JWKS, cron scheduling and hosted migrations.
 
 ## Writing tests for a change
@@ -65,4 +65,4 @@ Portona is a secrets broker. Its tests prove who gets secrets, what gets recorde
 - `references/boundaries.md`: the test helpers, the fakes, and how to write a test at each layer, with examples. Read it when choosing where a test goes or writing one.
 - `references/safeguards.md`: the mutation checks (`bun run safeguards`): what qualifies, what "caught" means, and how to add an entry. Read it when adding or changing a security rule, or refactoring code that a safeguard covers.
 - `references/reviewing.md`: what to keep, merge or delete, overlap between layers, the suite's typical times and the concurrency settings. Read it when reviewing a change's tests, slimming the suite, speeding it up, or when a run seems slow.
-- `references/release-and-staging.md`: the release smoke test, migration upgrades, and the minimum staging check. Read it when cutting a release or changing the build, `portona-assemble`, migrations, backups or anything else workerd can't show.
+- `references/release-and-staging.md`: the release smoke test, migration upgrades, and the minimum staging check. Read it when cutting a release or changing the build, `portona/stack`, migrations, backups or anything else workerd can't show.

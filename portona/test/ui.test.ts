@@ -37,25 +37,25 @@ const fakeApi = (requests: Array<{ method: string; url: URL; body: unknown }>) =
 
 const BUNDLES = {
   admin: "admin@example.com",
-  keyId: "k1",
-  wrappingKeyId: null,
+  wrappingKeyId: "k1",
+  previousWrappingKeyId: null,
   maintenance: false,
   bundles: [
     {
       bundle: "acme/ui",
       environment: { id: "env_ui", protected: false },
       ledger: null,
-      dataKeyReads: false,
+      dataKeyVersion: 1,
       grants: [],
       secrets: [
         {
           bundle: "acme/ui",
           name: "OLD_TOKEN",
           version: 1,
-          key_id: "k1",
+          data_key_version: 1,
+          wrapping_key_id: "k1",
           updated_at: "2026-12-01T00:00:00.000Z",
           updated_by: "admin@example.com",
-          data_keyed: false,
           owner: null,
           expires_at: null,
           notes: null,

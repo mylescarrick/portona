@@ -5,10 +5,9 @@
 //   cf d1 query <database-id> --batch @restore.json
 //
 // The batch runs as one transaction. Each backed-up secret replaces the row of
-// the same bundle and name; rows the backup does not hold are left alone. The
-// rows stay encrypted: the Worker needs the master keys whose ids they carry
-// and, for data-keyed copies, the wrapping keys their data keys name. Both
-// lists are printed to stderr. Reads formats 1 and 2.
+// the same environment and name; rows the backup does not hold are left
+// alone. The rows stay encrypted: the Worker needs the wrapping keys their
+// data keys name, which are printed to stderr. Reads format 3 (v0.7.0) only.
 //
 // Turn on maintenance first, and follow "Recovering" in the README: restoring
 // into a fresh database loses the record of used tokens.
@@ -29,16 +28,11 @@ main(
       const backup = yield* decodeBackup(text).pipe(
         Effect.catch((error) => fail(`${file} is not a Portona backup\n${error.message}`)),
       )
-      const keyIds = [...new Set(backup.secrets.map((row) => row.key_id))].sort()
-      const v2 = backup.format === "portona-backup/2" ? backup : undefined
       yield* Console.error(
         [
           `${backup.format} from ${backup.created_at}`,
-          `${backup.secrets.length} secrets, encrypted with master key ${keyIds.join(", ") || "(none)"}`,
-          v2
-            ? `${v2.secrets_v2.length} data-keyed copies under ${v2.data_keys.length} data keys, wrapped with ${v2.wrapping_key_ids.join(", ") || "(none)"}`
-            : "no data keys: format 1",
-          `${backup.environments?.length ?? 0} ledger rows, ${backup.federations?.length ?? 0} federations`,
+          `${backup.secrets.length} secrets under ${backup.data_keys.length} data keys, wrapped with ${backup.wrapping_key_ids.join(", ") || "(none)"}`,
+          `${backup.environments.length} ledger rows, ${backup.federations.length} federations`,
         ].join("\n"),
       )
       yield* write(

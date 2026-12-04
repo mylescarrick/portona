@@ -7,10 +7,11 @@ import {
   DeleteRequest,
   DetailsRequest,
   FederationRequest,
+  RotateRequest,
   SetRequest,
 } from "../src/admin-api"
 import { AdminClient, failureText } from "./api"
-import { backfillNotice, reencryptNotice } from "./format"
+import { rewrapNotice, rotateNotice } from "./format"
 
 // What the admin page reads and changes, over the typed admin API. Values
 // only ever travel inward: no read returns one.
@@ -63,8 +64,8 @@ export const Change = Schema.Union([
   // The same request, from a federation's "Mark verified" button.
   Schema.TaggedStruct("VerifyFederation", FederationRequest.fields),
   Schema.TaggedStruct("DeleteFederation", DeleteFederationRequest.fields),
-  Schema.TaggedStruct("Reencrypt", {}),
-  Schema.TaggedStruct("Backfill", {}),
+  Schema.TaggedStruct("Rotate", RotateRequest.fields),
+  Schema.TaggedStruct("Rewrap", {}),
 ])
 export type Change = typeof Change.Type
 
@@ -104,10 +105,12 @@ const perform = (client: AdminClient["Service"], change: Change) => {
         .deleteFederation({ payload })
         .pipe(Effect.as(`Deleted ${change.name} from ${change.bundle}`))
     }
-    case "Reencrypt":
-      return client.reencrypt().pipe(Effect.map(reencryptNotice))
-    case "Backfill":
-      return client.backfill().pipe(Effect.map(backfillNotice))
+    case "Rotate": {
+      const { _tag, ...payload } = change
+      return client.rotate({ payload }).pipe(Effect.map((r) => rotateNotice(change.bundle, r)))
+    }
+    case "Rewrap":
+      return client.rewrap().pipe(Effect.map(rewrapNotice))
   }
 }
 

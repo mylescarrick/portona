@@ -1,15 +1,13 @@
 import { Effect } from "effect"
-import { decrypt, decryptWithDataKey, unwrapDataKey } from "./crypto"
-import { Db, type SecretRow } from "./store"
+import { Db, decryptor, type SecretRow } from "./store"
 
-// M3 phase 5: checks every stored secret row by row, for restore drills and
-// later the cutover. Inside the Worker it decrypts each `secrets` row and its
-// data-keyed copy, and reports whether each decrypts and whether they hold the
-// same value. Instead of the value it reports a digest: an HMAC under a key
-// derived from the wrapping key, so no one without that key can test guesses
-// against it, and two Workers holding the same wrapping key give the same
-// digest for the same value. It doesn't depend on the master key, so digests
-// stay the same across a master key rotation, a re-encryption or a restore.
+// Checks every stored secret, for restore drills and key rotations. Inside the
+// Worker it decrypts each secret and reports whether it decrypts. Instead of
+// the value it reports a digest: an HMAC under a key derived from the current
+// wrapping key, so no one without that key can test guesses against it, and
+// two Workers holding the same wrapping key give the same digest for the same
+// value. Digests don't depend on the data keys, so they stay the same across
+// a data-key rotation or a restore; a wrapping-key rotation changes them.
 
 const encoder = new TextEncoder()
 
@@ -49,136 +47,86 @@ export type VerifiedRow = {
   readonly bundle: string
   readonly name: string
   readonly version: number
-  readonly key_id: string
-  readonly row: "ok" | "undecryptable"
-  // none: no copy; stale: a copy of another version or write of this row;
-  // differs: a current copy that decrypts to another value.
-  readonly copy: "none" | "ok" | "stale" | "undecryptable" | "differs"
-  // Of the row's value, or of its copy's when only the copy decrypts.
+  readonly data_key_version: number
+  readonly wrapping_key_id: string
+  readonly state: "ok" | "undecryptable"
   readonly digest: string | null
 }
 
 type Blob = ArrayBuffer | number[]
 type Stored = {
   bundle: string
+  environment_id: string
   name: string
   version: number
-  key_id: string
+  data_key_version: number
   iv: Blob
   ciphertext: Blob
-  environment_id: string | null
-  copy_current: number | null
-  data_key_version: number | null
-  copy_iv: Blob | null
-  copy_ciphertext: Blob | null
-  wrapping_key_id: string | null
-  key_iv: Blob | null
-  wrapped: Blob | null
+  wrapping_key_id: string
+  key_iv: Blob
+  wrapped: Blob
 }
 
 export const verifySecrets = Effect.fnUntraced(function* (verifyKey: CryptoKey) {
   const db = yield* Db
-  const [rows, orphans] = yield* Effect.promise(() =>
-    db.batch([
-      db.prepare(
-        `select s.bundle, s.name, s.version, s.key_id, s.iv, s.ciphertext,
-                e.id as environment_id,
-                (v.version = s.version and v.legacy_iv = s.iv) as copy_current,
-                v.data_key_version, v.iv as copy_iv, v.ciphertext as copy_ciphertext,
-                k.wrapping_key_id, k.iv as key_iv, k.wrapped
+  const { results } = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select e.name as bundle, s.environment_id, s.name, s.version, s.data_key_version,
+                s.iv, s.ciphertext, k.wrapping_key_id, k.iv as key_iv, k.wrapped
          from secrets s
-         left join environments e on e.name = s.bundle and e.retired_at is null
-         left join secrets_v2 v on v.environment_id = e.id and v.name = s.name
-         left join data_keys k on k.environment_id = v.environment_id
-           and k.version = v.data_key_version
-         order by s.bundle, s.name`,
-      ),
-      // Copies with no `secrets` row of a live environment to belong to.
-      db.prepare(
-        `select count(*) as n from secrets_v2 v where not exists (
-           select 1 from environments e join secrets s on s.bundle = e.name and s.name = v.name
-           where e.id = v.environment_id and e.retired_at is null)`,
-      ),
-    ]),
+         join environments e on e.id = s.environment_id and e.retired_at is null
+         join data_keys k on k.environment_id = s.environment_id and k.version = s.data_key_version
+         order by e.name, s.name`,
+      )
+      .all<Stored>(),
   )
-  const dataKeys = new Map<string, CryptoKey | undefined>()
-  const results: Array<VerifiedRow> = []
-  for (const stored of (rows as { results: Array<Stored> }).results) {
+  const read = decryptor()
+  const rows: Array<VerifiedRow> = []
+  for (const stored of results) {
     const row: SecretRow = {
+      environment_id: stored.environment_id,
+      name: stored.name,
+      version: stored.version,
+      data_key_version: stored.data_key_version,
+      iv: new Uint8Array(stored.iv),
+      ciphertext: new Uint8Array(stored.ciphertext),
+      key: {
+        wrapping_key_id: stored.wrapping_key_id,
+        iv: new Uint8Array(stored.key_iv),
+        wrapped: new Uint8Array(stored.wrapped),
+      },
+    }
+    const value = yield* Effect.option(read(row))
+    rows.push({
       bundle: stored.bundle,
       name: stored.name,
       version: stored.version,
-      key_id: stored.key_id,
-      iv: new Uint8Array(stored.iv),
-      ciphertext: new Uint8Array(stored.ciphertext),
-    }
-    const value = yield* Effect.option(decrypt(row, row))
-
-    let copy: VerifiedRow["copy"] = "none"
-    let copyValue: string | undefined
-    const id = stored.environment_id
-    if (id && stored.data_key_version !== null && stored.copy_iv && stored.copy_ciphertext) {
-      copy = "stale"
-      if (stored.copy_current === 1) {
-        const cacheKey = `${id}\0${stored.data_key_version}`
-        if (!dataKeys.has(cacheKey)) {
-          const unwrapped =
-            stored.wrapping_key_id && stored.key_iv && stored.wrapped
-              ? yield* Effect.option(
-                  unwrapDataKey(id, stored.data_key_version, {
-                    wrapping_key_id: stored.wrapping_key_id,
-                    iv: new Uint8Array(stored.key_iv),
-                    wrapped: new Uint8Array(stored.wrapped),
-                  }),
-                )
-              : undefined
-          dataKeys.set(cacheKey, unwrapped?._tag === "Some" ? unwrapped.value : undefined)
-        }
-        const key = dataKeys.get(cacheKey)
-        const decrypted = key
-          ? yield* Effect.option(
-              decryptWithDataKey(
-                key,
-                { environment_id: id, name: row.name, version: row.version },
-                {
-                  iv: new Uint8Array(stored.copy_iv),
-                  ciphertext: new Uint8Array(stored.copy_ciphertext),
-                },
-              ),
-            )
-          : undefined
-        if (decrypted?._tag !== "Some") copy = "undecryptable"
-        else {
-          copyValue = decrypted.value
-          copy = value._tag === "Some" && value.value !== copyValue ? "differs" : "ok"
-        }
-      }
-    }
-    const shown = value._tag === "Some" ? value.value : copyValue
-    results.push({
-      bundle: row.bundle,
-      name: row.name,
-      version: row.version,
-      key_id: row.key_id,
-      row: value._tag === "Some" ? "ok" : "undecryptable",
-      copy,
-      digest: shown === undefined ? null : yield* digestOf(verifyKey, row.bundle, row.name, shown),
+      data_key_version: stored.data_key_version,
+      wrapping_key_id: stored.wrapping_key_id,
+      state: value._tag === "Some" ? "ok" : "undecryptable",
+      digest:
+        value._tag === "Some"
+          ? yield* digestOf(verifyKey, stored.bundle, stored.name, value.value)
+          : null,
     })
   }
-  const count = (copy: VerifiedRow["copy"]) => results.filter((r) => r.copy === copy).length
+  // Secrets with no data key or no live environment to read them by.
+  const orphans = yield* Effect.promise(() =>
+    db
+      .prepare(
+        `select count(*) as n from secrets s where not exists (
+           select 1 from environments e join data_keys k on k.environment_id = e.id
+           where e.id = s.environment_id and e.retired_at is null and k.version = s.data_key_version)`,
+      )
+      .first<{ n: number }>(),
+  )
   return {
     summary: {
-      rows: results.length,
-      undecryptable: results.filter((r) => r.row === "undecryptable").length,
-      copies: {
-        ok: count("ok"),
-        differs: count("differs"),
-        stale: count("stale"),
-        undecryptable: count("undecryptable"),
-        none: count("none"),
-      },
-      orphanCopies: (orphans as { results: Array<{ n: number }> }).results[0]?.n ?? 0,
+      rows: rows.length,
+      undecryptable: rows.filter((r) => r.state === "undecryptable").length,
+      orphans: orphans?.n ?? 0,
     },
-    rows: results,
+    rows,
   }
 })

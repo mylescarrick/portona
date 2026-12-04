@@ -26,12 +26,7 @@ export default defineConfig({
         },
         {
           label: "Operating",
-          items: [
-            "admin-pages",
-            "backups-and-recovery",
-            "rotating-the-master-key",
-            "wrapping-key-escrow",
-          ],
+          items: ["admin-pages", "backups-and-recovery", "rotating-keys", "wrapping-key-escrow"],
         },
         {
           label: "Reference",

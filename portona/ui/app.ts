@@ -96,8 +96,8 @@ export const AdminNoDeps = Html.component({
     ClosedConfirm: ($) => $.evolve({ confirm: null }),
     ConfirmedDelete: ($) =>
       $.model.confirm === null ? $.model : $.evolve({ confirm: null }).run(call($.model.confirm)),
-    ClickedReencrypt: ($) => $.run(call({ _tag: "Reencrypt" })),
-    ClickedBackfill: ($) => $.run(call({ _tag: "Backfill" })),
+    ClickedRotate: ($, { bundle }) => $.run(call({ _tag: "Rotate", bundle })),
+    ClickedRewrap: ($) => $.run(call({ _tag: "Rewrap" })),
     ClickedOlder: ($) => {
       const last = (
         AsyncResult.isSuccess($.queries.audit) ? [...$.queries.audit.value, ...$.model.older] : []

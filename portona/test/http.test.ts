@@ -1,39 +1,23 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { importMasterKey, MasterKeys } from "../src/crypto"
 import { handleExchange, MAX_BODY_BYTES } from "../src/http"
-import { Db, setSecret } from "../src/store"
 import { Jwks } from "../src/token"
-import { AUDIENCE, sign, TEST_POLICIES, TestJwks, validClaims } from "./issuer"
+import { AUDIENCE, seed, sign, TEST_ACCESS, TestJwks, validClaims } from "./issuer"
 import { capturingLogs } from "./logs"
 import { startMiniflare } from "./miniflare"
 
 const { db } = await startMiniflare()
-const masterKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+const wrappingKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 let allowRequests = true
 const env = {
   DB: db,
   BROKER_AUDIENCE: AUDIENCE,
-  BROKER_MASTER_KEY: masterKey,
-  PORTONA_POLICIES: TEST_POLICIES,
+  PORTONA_WRAPPING_KEY: wrappingKey,
+  PORTONA_ACCESS: TEST_ACCESS,
   EXCHANGE_RATE_LIMIT: { limit: () => Promise.resolve({ success: allowRequests }) },
 } as unknown as Env
 
-beforeAll(() =>
-  Effect.runPromise(
-    setSecret({ bundle: "acme/sync", name: "EMDASH_TOKEN", value: "emdash-1", actor: "seed" }).pipe(
-      Effect.provide(
-        Layer.merge(
-          Layer.succeed(Db, db),
-          Layer.effect(
-            MasterKeys,
-            Effect.map(importMasterKey(masterKey), (current) => ({ current })),
-          ),
-        ),
-      ),
-    ),
-  ),
-)
+beforeAll(() => seed(db, wrappingKey, [["acme/sync", "EMDASH_TOKEN", "emdash-1"]]))
 
 const post = async (
   init: {
@@ -48,7 +32,7 @@ const post = async (
   const request = new Request("https://portona.test/v1/exchange", {
     method: "POST",
     headers,
-    body: init.body ?? JSON.stringify({ bundle: "acme/sync" }),
+    body: init.body ?? JSON.stringify({ environment: "acme/sync" }),
   })
   const response = await Effect.runPromise(
     handleExchange(request, init.env ?? env, init.jwks ?? TestJwks),
@@ -81,9 +65,9 @@ describe("POST /v1/exchange", () => {
     expect(JSON.parse(response.body)).toMatchObject({ secrets: { EMDASH_TOKEN: "emdash-1" } })
   })
 
-  test("answers every refusal identically, so it reveals nothing about bundles", async () => {
+  test("answers every refusal identically, so it reveals nothing about environments", async () => {
     const refusals = [
-      await post({ token: await mint(), body: JSON.stringify({ bundle: "acme/missing" }) }),
+      await post({ token: await mint(), body: JSON.stringify({ environment: "acme/missing" }) }),
       await post({ token: await mint({ project_id: "another-project" }) }),
       await post({ token: await mint({ aud: "urn:portona:other" }) }),
       await post({
@@ -124,31 +108,34 @@ describe("POST /v1/exchange", () => {
       { request: {}, status: 401 },
       { request: { token: "not-a-jwt" }, status: 401 },
       { request: { token, body: "{" }, status: 400 },
-      { request: { token, body: JSON.stringify({ bundle: "../etc" }) }, status: 400 },
-      // Exactly one of environment and bundle.
+      { request: { token, body: JSON.stringify({ environment: "../etc" }) }, status: 400 },
       { request: { token, body: JSON.stringify({}) }, status: 400 },
+      // `bundle`, which v0.7.0 no longer reads.
+      { request: { token, body: JSON.stringify({ bundle: "acme/sync" }) }, status: 400 },
+      // One to 64 environment variable names.
       {
-        request: { token, body: JSON.stringify({ environment: "acme/sync", bundle: "acme/sync" }) },
+        request: { token, body: JSON.stringify({ environment: "acme/sync", names: [] }) },
         status: 400,
       },
-      // One to 64 environment variable names.
-      { request: { token, body: JSON.stringify({ bundle: "acme/sync", names: [] }) }, status: 400 },
       {
-        request: { token, body: JSON.stringify({ bundle: "acme/sync", names: ["lower"] }) },
+        request: { token, body: JSON.stringify({ environment: "acme/sync", names: ["lower"] }) },
         status: 400,
       },
       {
         request: {
           token,
           body: JSON.stringify({
-            bundle: "acme/sync",
+            environment: "acme/sync",
             names: Array.from({ length: 65 }, (_, i) => `N${i}`),
           }),
         },
         status: 400,
       },
       {
-        request: { token, body: JSON.stringify({ bundle: "a/b", x: "y".repeat(MAX_BODY_BYTES) }) },
+        request: {
+          token,
+          body: JSON.stringify({ environment: "a/b", x: "y".repeat(MAX_BODY_BYTES) }),
+        },
         status: 413,
       },
     ]
@@ -172,7 +159,10 @@ describe("POST /v1/exchange", () => {
   test("caps the body in bytes, also when it arrives without a length", async () => {
     const token = await mint()
     // Fewer characters than the cap, more bytes.
-    const multibyte = JSON.stringify({ bundle: "acme/sync", x: "é".repeat(MAX_BODY_BYTES / 2) })
+    const multibyte = JSON.stringify({
+      environment: "acme/sync",
+      x: "é".repeat(MAX_BODY_BYTES / 2),
+    })
     expect(multibyte.length).toBeLessThan(MAX_BODY_BYTES)
     // Twice, a little over the cap in bytes, about half of it in characters.
     const chunk = new TextEncoder().encode("é".repeat(MAX_BODY_BYTES / 4 + 1))
@@ -262,25 +252,34 @@ describe("POST /v1/exchange", () => {
     })
   })
 
-  test("a wrapping key that fails to load doesn't stop exchanges", async () => {
-    // A master key is refused as the wrapping key.
-    const broken = { ...env, PORTONA_WRAPPING_KEY: masterKey } as unknown as Env
-    let response: Awaited<ReturnType<typeof post>> | undefined
-    const logs = await capturingLogs(async () => {
-      response = await post({ token: await mint(), env: broken })
-    })
-    expect(response?.status).toBe(200)
-    expect(response?.body).toContain("emdash-1")
-    expect(logs).toContain("wrapping key unavailable")
+  test("without a usable wrapping key, exchanges fail closed and leave the token usable", async () => {
+    const token = await mint()
+    const short = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+    for (const keys of [
+      { PORTONA_WRAPPING_KEY: undefined },
+      { PORTONA_WRAPPING_KEY: short },
+      // A rotation's previous key must differ from the current one.
+      { PORTONA_WRAPPING_KEY_PREVIOUS: wrappingKey },
+    ]) {
+      let response: Awaited<ReturnType<typeof post>> | undefined
+      const broken = { ...env, ...keys } as unknown as Env
+      expect(
+        await auditRowsWritten(async () => (response = await post({ token, env: broken }))),
+      ).toBe(0)
+      expect(response).toEqual({
+        status: 500,
+        cacheControl: "no-store",
+        body: '{"error":"internal"}',
+      })
+    }
+    expect((await post({ token })).status).toBe(200)
   })
 
   test("invalid access configuration fails every exchange closed, without detail", async () => {
     const access = (environments: unknown, grants: unknown = {}) => ({ environments, grants })
     for (const broken of [
-      { PORTONA_POLICIES: { "acme/sync": { issuer: "amp" } } },
       { PORTONA_ACCESS: access({ "acme/other": { id: "nope" } }) },
-      // acme/sync is in both bindings.
-      { PORTONA_ACCESS: access({ "acme/sync": { id: "env_acmesync1" } }) },
+      { PORTONA_ACCESS: access(TEST_ACCESS.environments, { g: { environment: "acme/sync" } }) },
     ]) {
       expect(
         await post({ token: await mint(), env: { ...env, ...broken } as unknown as Env }),

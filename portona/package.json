@@ -7,7 +7,6 @@
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "bin": {
-    "portona-assemble": "bin/portona-assemble.ts",
     "broker-run": "client/broker-run.ts",
     "portona-restore": "bin/portona-restore.ts",
     "portona-ledger": "bin/portona-ledger.ts",
@@ -39,6 +38,7 @@
     "@cloudflare/build-output-utils": "1.0.0-rc.5",
     "@cloudflare/config": "1.0.0-rc.5",
     "@effect/platform-bun": "4.2.0",
+    "age-encryption": "0.3.1",
     "effect": "4.2.0"
   },
   "peerDependencies": {
