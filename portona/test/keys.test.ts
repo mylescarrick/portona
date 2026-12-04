@@ -314,7 +314,7 @@ describe("portona-keys", () => {
     const live = { FAKE_SECRETS: "PORTONA_WRAPPING_KEY" }
     const { code, stdout, stderr, calls, pushed } = await run(
       d,
-      ["rotate", "--mode", "staging", from],
+      ["rotate", "--mode", "staging", "--current", idOf(current), from],
       live,
       bob.path,
     )
@@ -333,23 +333,34 @@ describe("portona-keys", () => {
       for (const call of calls) expect(call.argv.join(" ")).not.toContain(k)
     }
 
-    // Not mid-rotation, not without a key, not from another Worker's escrow,
-    // and not without a recipient's identity.
+    // Not mid-rotation, not without a key, not from another Worker's escrow
+    // or one that isn't on origin, not from an escrow of a key the Keys view
+    // doesn't show as live, and not without a recipient's identity.
     const other = join(d.dir, "other.json")
     await Bun.write(other, JSON.stringify({ ...(await Bun.file(from).json()), worker: "portona" }))
     sh(["git", "pull", "--quiet"], { cwd: d.repo })
-    for (const [file, env, id] of [
-      [from, { FAKE_SECRETS: "PORTONA_WRAPPING_KEY,PORTONA_WRAPPING_KEY_PREVIOUS" }, bob.path],
-      [from, {}, bob.path],
+    const was = idOf(current)
+    const now = idOf(key)
+    for (const [file, env, id, shown] of [
+      [from, { FAKE_SECRETS: "PORTONA_WRAPPING_KEY,PORTONA_WRAPPING_KEY_PREVIOUS" }, bob.path, was],
+      [from, {}, bob.path, was],
       [
         from,
         { FAKE_SECRETS_LATER: "PORTONA_WRAPPING_KEY,PORTONA_WRAPPING_KEY_PREVIOUS" },
         bob.path,
+        was,
       ],
-      [other, live, bob.path],
-      [from, live, stranger.path],
+      [other, live, bob.path, was],
+      // The escrow of the key before the live one.
+      [from, live, bob.path, now],
+      [from, live, stranger.path, was],
     ] as const) {
-      const refused = await run(d, ["rotate", "--mode", "staging", file], env, id)
+      const refused = await run(
+        d,
+        ["rotate", "--mode", "staging", "--current", shown, file],
+        env,
+        id,
+      )
       expect(refused.code).not.toBe(0)
       expect(refused.calls.some(isWorkerSet)).toBe(false)
     }

@@ -595,12 +595,13 @@ export const AuditPage = (h: H, audit: ReadonlyArray<Audit>, filter: AuditFilter
 }
 
 export const KeysPage = (h: H, data: Data) => {
-  const all = data.bundles.flatMap((b) => b.secrets)
-  // Secrets by the wrapping key their data key is wrapped with.
+  // Data keys by the wrapping key that wraps them, empty environments' too.
   const counts = new Map<string, number>([[data.wrappingKeyId, 0]])
   if (data.previousWrappingKeyId) counts.set(data.previousWrappingKeyId, 0)
-  for (const s of all) counts.set(s.wrapping_key_id, (counts.get(s.wrapping_key_id) ?? 0) + 1)
-  const onPrevious = all.filter((s) => s.wrapping_key_id !== data.wrappingKeyId).length
+  for (const k of data.wrappingKeys) counts.set(k.id, k.data_keys)
+  const onPrevious = data.wrappingKeys
+    .filter((k) => k.id !== data.wrappingKeyId)
+    .reduce((n, k) => n + k.data_keys, 0)
   const environments = data.bundles.filter((b) => b.dataKeyVersion !== null)
   const pending = h.isRunning(Call)
   return [
@@ -626,7 +627,7 @@ export const KeysPage = (h: H, data: Data) => {
                       ? "Every data key is wrapped by the current key."
                       : onPrevious === 0
                         ? "Rotation re-wrapped: delete PORTONA_WRAPPING_KEY_PREVIOUS."
-                        : `Rotating: ${plural(onPrevious, "secret's data key is", "secrets' data keys are")} still wrapped by the previous key.`,
+                        : `Rotating: ${plural(onPrevious, "data key is", "data keys are")} still wrapped by another key.`,
                   ),
               ),
           ),
@@ -645,7 +646,7 @@ export const KeysPage = (h: H, data: Data) => {
           [
             ["Key id", "pl-5"],
             ["Status", ""],
-            ["Secrets", "pr-5 text-right"],
+            ["Wraps", "pr-5 text-right"],
           ],
           "border-t",
         ),

@@ -108,6 +108,9 @@ export const Bundles = Schema.Struct({
   wrappingKeyId: Schema.String,
   // Set only during a wrapping-key rotation.
   previousWrappingKeyId: Schema.NullOr(Schema.String),
+  // Every wrapping key a data key is wrapped with, and how many each wraps,
+  // including data keys of environments with no secrets.
+  wrappingKeys: Schema.Array(Schema.Struct({ id: Schema.String, data_keys: Schema.Number })),
   maintenance: Schema.Boolean,
   bundles: Schema.Array(Bundle),
 })

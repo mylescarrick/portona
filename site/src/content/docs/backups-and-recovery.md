@@ -39,7 +39,8 @@ off. Remove it and deploy to reopen.
    - **Restore a backup in place**, to undo changes to some secrets. Each backed-up secret and
      federation replaces the row of the same environment and name; other rows, and the record of
      used tokens, are kept. The ledger only fills gaps, so its current rows win, and nothing is
-     restored for an environment ID [retired](/policies/#retiring-a-name) since. Data keys also
+     restored for an environment the ledger doesn't hold live under the backup's own ID and name,
+     such as one [retired](/policies/#retiring-a-name) since. Data keys also
      fill gaps only: one the database already holds stays as it is, and a restored key becomes
      decrypt-only where the environment has an active one, until its next rotation. A secret comes
      back only beside the exact data key it was encrypted with; otherwise it's skipped, never stored
@@ -64,13 +65,15 @@ off. Remove it and deploy to reopen.
    keeps that record and can reopen once checked.
 4. **Check the keys.** On the admin page, Keys lists the wrapping key ids the data keys use. If a
    restore brought back data keys under an older wrapping key, set it as
-   `PORTONA_WRAPPING_KEY_PREVIOUS` and re-wrap (see
+   `PORTONA_WRAPPING_KEY_PREVIOUS` now, so the check below reads them. Re-wrap only after
+   maintenance is off, since maintenance refuses every admin change (see
    [Rolling back past a rotation](/rotating-keys/#rolling-back-past-a-rotation)). If the Worker
    lost its wrapping key, put back the one its escrow names (see
    [Wrapping key escrow](/wrapping-key-escrow/#recovering-it)), never a new one.
 5. **Check every row** (see below), and compare it with a check saved before the recovery, if
    you have one.
-6. **Turn maintenance off** and deploy.
+6. **Turn maintenance off** and deploy. If step 4 set a previous key, re-wrap now, until it reports
+   none remaining, then delete the previous key.
 
 ## Checking every row
 

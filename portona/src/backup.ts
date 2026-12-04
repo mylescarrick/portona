@@ -167,19 +167,24 @@ export const deleteOldBackups = Effect.fnUntraced(function* () {
 //
 // - The ledger restores first, and only fills gaps: a row whose ID or live
 //   name the database already has is skipped, so the current ledger wins.
-// - Nothing is restored for an environment ID the ledger has retired: IDs
-//   are never reused, so a retired ID's keys and secrets can only belong to
-//   secrets that were let go.
+// - Keys, secrets and federations restore only for an environment the target
+//   ledger holds live under the backup's own ID and name. A retired ID's rows
+//   belong to secrets that were let go, and a ledger row skipped because the
+//   target gives its name another ID must not leave orphans for a later
+//   registration to adopt.
 // - A data key fills a gap only, so one the database holds stays as it is.
 //   It restores as decrypt_only where the environment already has an active
 //   key; the next data-key rotation moves its secrets off it.
 // - A secret replaces the row of the same environment and name, but only
 //   beside the exact data key it was encrypted with (same version, wrapping
 //   key and wrap); otherwise it is skipped, never stored unreadable.
-const idNotRetired =
-  "not exists (select 1 from environments where id = ? and retired_at is not null)"
+const liveAsBackedUp =
+  "exists (select 1 from environments where id = ? and name = ? and retired_at is null)"
 
 export const restoreBatch = (backup: Backup, restoredAt: string, source: string) => {
+  const nameOf = new Map(backup.environments.map((e) => [e.id, e.name]))
+  // An ID the backup's ledger lacks matches no live row.
+  const pair = (id: string) => [id, nameOf.get(id) ?? ""]
   const wrapOf = new Map(backup.data_keys.map((k) => [`${k.environment_id}\0${k.version}`, k]))
   return [
     ...backup.environments.map((row) => ({
@@ -193,7 +198,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
           select ?, ?, ?, unhex(?), unhex(?),
             case when exists (select 1 from data_keys where environment_id = ? and state = 'active')
               then 'decrypt_only' else ? end, ?
-          where ${idNotRetired}`,
+          where ${liveAsBackedUp}`,
       params: [
         row.environment_id,
         String(row.version),
@@ -203,7 +208,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
         row.environment_id,
         row.state,
         row.created_at,
-        row.environment_id,
+        ...pair(row.environment_id),
       ],
     })),
     ...backup.secrets.flatMap((row) => {
@@ -215,7 +220,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
                 (environment_id, name, version, data_key_version, iv, ciphertext,
                  owner, expires_at, notes, updated_at, updated_by)
               select ?, ?, ?, ?, unhex(?), unhex(?), nullif(?, ''), nullif(?, ''), nullif(?, ''), ?, ?
-              where ${idNotRetired}
+              where ${liveAsBackedUp}
                 and exists (select 1 from data_keys where environment_id = ? and version = ?
                   and wrapping_key_id = ? and iv = unhex(?) and wrapped = unhex(?))`,
           params: [
@@ -230,7 +235,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
             row.notes ?? "",
             row.updated_at,
             row.updated_by,
-            row.environment_id,
+            ...pair(row.environment_id),
             row.environment_id,
             String(key.version),
             key.wrapping_key_id,
@@ -244,7 +249,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
       sql: `insert or replace into federations
             (environment_id, name, provider, issuer, subject, reference, owner, verified_at, updated_at, updated_by)
           select ?, ?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), ?, ?
-          where ${idNotRetired}`,
+          where ${liveAsBackedUp}`,
       params: [
         row.environment_id,
         row.name,
@@ -256,7 +261,7 @@ export const restoreBatch = (backup: Backup, restoredAt: string, source: string)
         row.verified_at ?? "",
         row.updated_at,
         row.updated_by,
-        row.environment_id,
+        ...pair(row.environment_id),
       ],
     })),
     {

@@ -39,6 +39,7 @@ const BUNDLES = {
   admin: "admin@example.com",
   wrappingKeyId: "k1",
   previousWrappingKeyId: null,
+  wrappingKeys: [{ id: "k1", data_keys: 1 }],
   maintenance: false,
   bundles: [
     {
